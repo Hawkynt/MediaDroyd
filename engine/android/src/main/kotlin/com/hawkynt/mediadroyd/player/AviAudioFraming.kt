@@ -19,10 +19,12 @@ import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.avi.AviExtractor
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.ts.TsExtractor
+import com.hawkynt.mediadroid.ffmpeg.FfmpegDemuxer
 import com.hawkynt.mediadroyd.library.FsFile
 import java.io.EOFException
 
@@ -75,8 +77,41 @@ object AviAudioFraming {
                 is TsExtractor -> TeletextSubtitles.tsExtractor(parsers)
                 else -> it
             }
-            if (uri != null) RecordingExtractor(framed, uri.toString()) else framed
+            // With a file to read, FFmpeg's demuxers stand behind Media3's: what Media3 reads wrong goes on to them.
+            val readable = when {
+                uri == null -> framed
+                it.underlyingImplementation is AviExtractor || it.underlyingImplementation is MatroskaExtractor ->
+                    LeavesToFfmpeg(framed)
+                else -> framed
+            }
+            if (uri != null) RecordingExtractor(readable, uri.toString()) else readable
         }.toTypedArray()
+
+    /**
+     * Media3's AVI or Matroska reader, turning down the files [FfmpegFirst] gives FFmpeg's demuxers — an AVI past its
+     * first RIFF, a picture Media3 hands to no decoder — so [FfmpegExtractor], last in line, takes them.
+     */
+    private class LeavesToFfmpeg(private val inner: Extractor) : Extractor by inner {
+        override fun sniff(input: ExtractorInput): Boolean {
+            if (FfmpegDemuxer.isAvailable() && FfmpegFirst.reads(peekHeader(input))) return false
+            input.resetPeekPosition()
+            return inner.sniff(input)
+        }
+
+        override fun getUnderlyingImplementation(): Extractor = inner.underlyingImplementation
+
+        private fun peekHeader(input: ExtractorInput): ByteArray {
+            val header = ByteArray(FfmpegFirst.HEADER_BYTES)
+            var read = 0
+            while (read < header.size) {
+                val got = input.peek(header, read, header.size - read)
+                if (got == C.RESULT_END_OF_INPUT) break
+                read += got
+            }
+            input.resetPeekPosition()
+            return header.copyOf(read)
+        }
+    }
 
     /** Notes in [DemuxerLog] which extractor took the file: the one Media3 initialises is the one it chose. */
     private class RecordingExtractor(private val inner: Extractor, private val location: String) : Extractor {
