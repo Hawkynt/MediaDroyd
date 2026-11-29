@@ -498,6 +498,8 @@ fun PhonePlayer(
     val chapters = session.chapters
     val externalDisplay = rememberExternalDisplay()
     var onSecondScreen by remember { mutableStateOf(false) }
+    // Counts the presentations the system took down by itself, so the film goes back out on a fresh one.
+    var presentationsLost by remember { mutableIntStateOf(0) }
     var presentation by remember { mutableStateOf<VideoPresentation?>(null) }
     DisposableEffect(engine) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -734,12 +736,22 @@ fun PhonePlayer(
     fun attachSubtitles(view: PlayerPanel) =
         view.showSubtitles(engine, crop = { assCrop[0] }, place = { view.placeFor(engine.videoFormat) })
 
-    // The video on the external display while the phone keeps the controls; back to the phone
-    // when switched off or when the display goes away.
-    DisposableEffect(onSecondScreen, externalDisplay?.displayId) {
+    // The video on the external display while the phone keeps the controls; back to the phone when switched off or
+    // while the display is away. The choice itself stays for the whole queue: a wireless display that drops out for a
+    // moment as the next video starts (Smart View reconnecting) gets the film back as soon as it is there again.
+    DisposableEffect(onSecondScreen, externalDisplay?.displayId, presentationsLost) {
         val display = externalDisplay
         if (onSecondScreen && display != null) {
             presentation = VideoPresentation(context, display, engine).also {
+                val shownAt = android.os.SystemClock.uptimeMillis()
+                // One taken down at once again is not a passing dropout: the film comes back here for good.
+                it.onLost = {
+                    if (android.os.SystemClock.uptimeMillis() - shownAt < LOST_AT_ONCE_MS) {
+                        onSecondScreen = false
+                    } else {
+                        presentationsLost++
+                    }
+                }
                 it.show()
                 attachSubtitles(it.playerView)
             }
@@ -747,8 +759,6 @@ fun PhonePlayer(
             PlayerWindow.elsewhere = true
             PlayerWindow.displayRefreshHz = display.refreshRate
             com.hawkynt.mediadroyd.player.PlaybackService.start(context)
-        } else if (onSecondScreen) {
-            onSecondScreen = false
         }
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             runCatching { pipActivity?.setPictureInPictureParams(PlayerWindow.params()) }
@@ -1405,7 +1415,7 @@ fun PhonePlayer(
                     )
                 }
             }
-            if (onSecondScreen) {
+            if (filmElsewhere) {
                 IconButton(
                     onClick = {
                         if (com.hawkynt.mediadroyd.player.PhoneLock.allowed(context)) {
@@ -1696,3 +1706,6 @@ private enum class Rotation(val label: String, val orientation: Int) {
 }
 
 
+
+/** A presentation the system takes down this soon after it showed is not coming back: the film stays on the phone. */
+private const val LOST_AT_ONCE_MS = 2_000L
