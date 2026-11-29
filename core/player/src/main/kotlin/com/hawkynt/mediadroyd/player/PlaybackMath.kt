@@ -331,7 +331,16 @@ object PlaybackMath {
         val rate = frameRate * speed
         if (rate <= 0f || current <= 0f) return EvenPlan(current, 1f)
         val candidates = if (canSwitch) listOf(current) + modes.filter { it != current }.sorted() else listOf(current)
-        candidates.firstOrNull { matchingRefreshRate(rate, listOf(it)) != null }?.let { return EvenPlan(it, 1f) }
+        // An exact whole-multiple mode: no speed change at all, the current one preferred (switching blanks the screen).
+        candidates.firstOrNull { c -> lockFactor(rate, c)?.let { kotlin.math.abs(it - 1f) <= EXACT } == true }
+            ?.let { return EvenPlan(it, 1f) }
+        // An imperceptible nudge (≤ [FREE_LOCK]) that locks the rate exactly to a mode: always applied, so 29.97 on a
+        // 60 Hz-only screen plays as 30 and never drifts (every n:m cadence covered), whatever the household's limit.
+        val free = candidates.mapNotNull { c -> lockFactor(rate, c)?.let { f -> c to f } }
+            .filter { kotlin.math.abs(it.second - 1f) <= FREE_LOCK }
+        (free.firstOrNull { it.first == current } ?: free.minByOrNull { kotlin.math.abs(it.second - 1f) })
+            ?.let { return EvenPlan(it.first, it.second) }
+        // A larger change the household allows ([maxChange], [direction]): the mode needing the least.
         val reachable = candidates
             .map { it to judderSpeed(rate, it, maxChange, direction) }
             .filter { it.second != 1f }
@@ -340,9 +349,25 @@ object PlaybackMath {
         return EvenPlan(best.first, best.second)
     }
 
+    /**
+     * The speed factor to play [rate] at so it lands exactly on the nearest even divisor of [refreshHz] (that refresh
+     * over a whole number, down to [MIN_EVEN_RATE]) — 1 where it already does; null where the screen offers none.
+     */
+    private fun lockFactor(rate: Float, refreshHz: Float): Float? {
+        val divisors = (1..12).map { refreshHz / it }.filter { it >= MIN_EVEN_RATE }
+        val nearest = divisors.minByOrNull { kotlin.math.abs(it / rate - 1f) } ?: return null
+        return nearest / rate
+    }
+
     private const val MIN_EVEN_RATE = 10f
     private const val FITS = 0.001f
     private const val TIE = 1e-4f
+
+    /** A speed change this small or less is a true integer lock — no change worth making. */
+    private const val EXACT = 1e-4f
+
+    /** The largest speed nudge applied by itself to lock a near-even rate exactly (1 %, below hearing/seeing it). */
+    private const val FREE_LOCK = 0.01f
 
     /**
      * The display refresh rate to play a [frameRate] film at: the lowest of [available] that is a whole

@@ -54,6 +54,44 @@ class EvenPlaybackTest {
         assertEquals(1f, plan.speedFactor)
     }
 
+    // An imperceptible speed nudge (≤ 1 %) that locks the film exactly to the screen is applied by itself, even with
+    // the household's judder limit off (maxChange 0): 29.97 or 59.94 on a 60 Hz-only screen no longer drift (n:m).
+
+    @Test
+    fun `29,97 fps on a 60 Hz-only screen locks to 30 by itself, the judder limit off`() {
+        val plan = plan(29.97f, 1f, listOf(60f), current = 60f, switch = false, maxChange = 0f)
+        assertEquals(60f, plan.refreshHz)
+        assertEquals(30f / 29.97f, plan.speedFactor, 1e-5f)
+        assertEquals(true, plan.even)
+    }
+
+    @Test
+    fun `59,94 fps on a 60 Hz-only screen locks to 60 by itself`() {
+        val plan = plan(59.94f, 1f, listOf(60f), current = 60f, switch = false, maxChange = 0f)
+        assertEquals(60f / 59.94f, plan.speedFactor, 1e-5f)
+        assertEquals(true, plan.even)
+    }
+
+    @Test
+    fun `23,976 fps on a 120 Hz screen locks to 24 by itself, the judder limit off`() {
+        val plan = plan(23.976f, 1f, listOf(120f), current = 120f, switch = false, maxChange = 0f)
+        assertEquals(24f / 23.976f, plan.speedFactor, 1e-5f)
+        assertEquals(true, plan.even)
+    }
+
+    @Test
+    fun `an exact mode is preferred over nudging the speed on the current one`() {
+        // 29.97 locks exactly on 59.94 with no speed change, rather than 1,001x on 60.
+        assertEquals(PlaybackMath.EvenPlan(59.94f, 1f), plan(29.97f, 1f, listOf(60f, 59.94f), current = 60f))
+    }
+
+    @Test
+    fun `23,976 on a 60 Hz-only screen is too far for the free lock, so it is left uneven`() {
+        val plan = plan(23.976f, 1f, listOf(60f), current = 60f, switch = false, maxChange = 0f)
+        assertEquals(false, plan.even)
+        assertEquals(1f, plan.speedFactor)
+    }
+
     @Test
     fun `a plan that reaches an even rate says so`() {
         assertEquals(true, plan(25f, 1f, listOf(60f, 120f), current = 60f).even)
