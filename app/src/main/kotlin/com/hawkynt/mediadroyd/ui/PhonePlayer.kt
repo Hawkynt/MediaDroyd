@@ -54,7 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -401,15 +400,20 @@ fun PhonePlayer(
             // Not for every last hair the measurement moves: each change of speed is handed to the sound.
             if (kotlin.math.abs(plan.speedFactor / judderFactor - 1f) > SPEED_STEADY) judderFactor = plan.speedFactor
             evenReachable = plan.even
-            // Three seconds of the screen's vsyncs and the media clock's position, for the next round.
+            // Three seconds of the screen's vsyncs and the media clock's position, for the next round — while it
+            // plays, from the platform's vsyncs, not Compose's frame clock, which would then never be idle.
             val until = System.nanoTime() + 3_000_000_000L
             while (System.nanoTime() < until) {
-                withFrameNanos { frameNs ->
-                    clockDrift.frame(frameNs, current)
-                    if (frameNs >= nextLook) {
-                        clockDrift.position(System.nanoTime(), engine.positionMs, engine.speed, engine.isPlaying)
-                        nextLook = frameNs + 250_000_000L
-                    }
+                if (!engine.isPlaying) {
+                    clockDrift.position(System.nanoTime(), engine.positionMs, engine.speed, playing = false)
+                    delay(250)
+                    continue
+                }
+                val frameNs = nextVsync()
+                clockDrift.frame(frameNs, current)
+                if (frameNs >= nextLook) {
+                    clockDrift.position(System.nanoTime(), engine.positionMs, engine.speed, playing = true)
+                    nextLook = frameNs + 250_000_000L
                 }
             }
         }
@@ -1726,6 +1730,14 @@ private enum class Rotation(val label: String, val orientation: Int) {
 
 /** A presentation the system takes down this soon after it showed is not coming back: the film stays on the phone. */
 private const val LOST_AT_ONCE_MS = 2_000L
+
+/** The time of the screen's next vsync (the monotonic clock), from the platform's Choreographer; on the main thread. */
+private suspend fun nextVsync(): Long = kotlinx.coroutines.suspendCancellableCoroutine { waiting ->
+    val choreographer = android.view.Choreographer.getInstance()
+    val callback = android.view.Choreographer.FrameCallback { frameNs -> waiting.resumeWith(Result.success(frameNs)) }
+    choreographer.postFrameCallback(callback)
+    waiting.invokeOnCancellation { choreographer.removeFrameCallback(callback) }
+}
 
 /** A change of the even-playback speed this small is not made: a refresh slips once in about half an hour at most. */
 private const val SPEED_STEADY = 2e-5f
