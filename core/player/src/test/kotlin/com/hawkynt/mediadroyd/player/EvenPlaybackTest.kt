@@ -114,3 +114,21 @@ class EvenPlaybackTest {
         assertEquals(own, PlaybackMath.smoothedWhenUneven(own, uneven))
     }
 }
+
+class StandardFrameRateTest {
+    @Test
+    fun `a rate within a hair of a broadcast rate is that rate exactly`() {
+        assertEquals(30000f / 1001f, PlaybackMath.standardFrameRate(29.97003f), 0f)
+        assertEquals(24000f / 1001f, PlaybackMath.standardFrameRate(23.98f), 0f)
+        assertEquals(25f, PlaybackMath.standardFrameRate(24.99f), 0f)
+        assertEquals(60000f / 1001f, PlaybackMath.standardFrameRate(59.94006f), 0f)
+        assertEquals(30f, PlaybackMath.standardFrameRate(30.01f), 0f)
+    }
+
+    @Test
+    fun `a rate near none of them is kept as it is`() {
+        assertEquals(15f, PlaybackMath.standardFrameRate(15f), 0f)
+        assertEquals(27.5f, PlaybackMath.standardFrameRate(27.5f), 0f)
+        assertEquals(0f, PlaybackMath.standardFrameRate(0f), 0f)
+    }
+}

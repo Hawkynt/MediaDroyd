@@ -89,13 +89,30 @@ object AviAudioFraming {
 
     /**
      * Media3's AVI or Matroska reader, turning down the files [FfmpegFirst] gives FFmpeg's demuxers — an AVI past its
-     * first RIFF, a picture Media3 hands to no decoder — so [FfmpegExtractor], last in line, takes them.
+     * first RIFF, a picture Media3 hands to no decoder — so [FfmpegExtractor], last in line, takes them. A Matroska
+     * file's picture gets the frame rate its header declares ([MatroskaFrameRate]), which Media3 reads but leaves out
+     * of the format — without it nothing keeps the picture even (PlaybackMath.evenPlayback).
      */
     private class LeavesToFfmpeg(private val inner: Extractor) : Extractor by inner {
+        private var frameRate = 0f
+
         override fun sniff(input: ExtractorInput): Boolean {
-            if (FfmpegDemuxer.isAvailable() && FfmpegFirst.reads(peekHeader(input))) return false
+            val header = peekHeader(input)
+            if (FfmpegDemuxer.isAvailable() && FfmpegFirst.reads(header)) return false
+            frameRate = PlaybackMath.standardFrameRate(MatroskaFrameRate.of(header))
             input.resetPeekPosition()
             return inner.sniff(input)
+        }
+
+        override fun init(output: ExtractorOutput) {
+            val rate = frameRate
+            if (rate <= 0f) return inner.init(output)
+            inner.init(object : ExtractorOutput by output {
+                override fun track(id: Int, type: Int): TrackOutput {
+                    val track = output.track(id, type)
+                    return if (type == C.TRACK_TYPE_VIDEO) WithFrameRate(track, rate) else track
+                }
+            })
         }
 
         override fun getUnderlyingImplementation(): Extractor = inner.underlyingImplementation
@@ -111,6 +128,12 @@ object AviAudioFraming {
             input.resetPeekPosition()
             return header.copyOf(read)
         }
+    }
+
+    /** A picture's track with [frameRate] in its format where the reader left it unset. */
+    private class WithFrameRate(private val out: TrackOutput, private val frameRate: Float) : TrackOutput by out {
+        override fun format(format: Format) =
+            out.format(if (format.frameRate > 0f) format else format.buildUpon().setFrameRate(frameRate).build())
     }
 
     /** Notes in [DemuxerLog] which extractor took the file: the one Media3 initialises is the one it chose. */

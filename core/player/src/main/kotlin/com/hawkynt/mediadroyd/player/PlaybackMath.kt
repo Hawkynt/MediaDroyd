@@ -350,6 +350,23 @@ object PlaybackMath {
     }
 
     /**
+     * [raw] as the broadcast rate it is within [STANDARD_NEAR] of — 29.97003 (a 33 366 700 ns frame) is NTSC's
+     * 30000/1001 exactly — so a rate read from a container's rounded frame length or averaged from its samples locks
+     * to the screen exactly instead of drifting; any other rate as it is.
+     */
+    fun standardFrameRate(raw: Float): Float {
+        if (raw <= 0f) return raw
+        val nearest = STANDARD_RATES.minBy { kotlin.math.abs(it / raw - 1f) }
+        return if (kotlin.math.abs(nearest / raw - 1f) <= STANDARD_NEAR) nearest else raw
+    }
+
+    private val STANDARD_RATES = listOf(24000f / 1001f, 24f, 25f, 30000f / 1001f, 30f, 48000f / 1001f, 48f, 50f,
+        60000f / 1001f, 60f, 100f, 120000f / 1001f, 120f)
+
+    /** How near a rate has to be to a broadcast rate to count as it: 0.5 %, far wider than a frame length's rounding. */
+    private const val STANDARD_NEAR = 0.005f
+
+    /**
      * The speed factor to play [rate] at so it lands exactly on the nearest even divisor of [refreshHz] (that refresh
      * over a whole number, down to [MIN_EVEN_RATE]) — 1 where it already does; null where the screen offers none.
      */
