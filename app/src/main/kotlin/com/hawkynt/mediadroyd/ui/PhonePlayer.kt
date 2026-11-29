@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -364,10 +365,16 @@ fun PhonePlayer(
 
     val index = session.index
     val speed = state.speed
+    // How far the screen and the media clock really are from what they say (ClockDrift), measured on as playback runs.
+    val clockDrift = remember(engine) { com.hawkynt.mediadroyd.player.ClockDrift() }
+    // Looks at the media clock a steady quarter second apart, across the rounds below.
+    var nextLook by remember(engine) { mutableLongStateOf(0L) }
     // Checked again when the speed changes and every few seconds: a new video, a switched mode, a second screen.
     LaunchedEffect(engine, speed) {
         while (true) {
-            val frameRate = engine.frameRate
+            // The film's rate as the screen really sees it: a lock to the nominal refresh alone still slips a refresh
+            // every few seconds where the panel or the sound's clock runs a little off (judder all the same).
+            val frameRate = engine.frameRate * clockDrift.ratio
             val window = displayActivity?.window
             val display = window?.decorView?.display
             val onOtherScreen = PlayerWindow.displayRefreshHz
@@ -391,9 +398,20 @@ fun PhonePlayer(
                     window.attributes = window.attributes.apply { preferredDisplayModeId = mode.modeId }
                 }
             }
-            judderFactor = plan.speedFactor
+            // Not for every last hair the measurement moves: each change of speed is handed to the sound.
+            if (kotlin.math.abs(plan.speedFactor / judderFactor - 1f) > SPEED_STEADY) judderFactor = plan.speedFactor
             evenReachable = plan.even
-            delay(3000)
+            // Three seconds of the screen's vsyncs and the media clock's position, for the next round.
+            val until = System.nanoTime() + 3_000_000_000L
+            while (System.nanoTime() < until) {
+                withFrameNanos { frameNs ->
+                    clockDrift.frame(frameNs, current)
+                    if (frameNs >= nextLook) {
+                        clockDrift.position(System.nanoTime(), engine.positionMs, engine.speed, engine.isPlaying)
+                        nextLook = frameNs + 250_000_000L
+                    }
+                }
+            }
         }
     }
     var controlsVisible by remember { mutableStateOf(false) }
@@ -1708,3 +1726,6 @@ private enum class Rotation(val label: String, val orientation: Int) {
 
 /** A presentation the system takes down this soon after it showed is not coming back: the film stays on the phone. */
 private const val LOST_AT_ONCE_MS = 2_000L
+
+/** A change of the even-playback speed this small is not made: a refresh slips once in about half an hour at most. */
+private const val SPEED_STEADY = 2e-5f

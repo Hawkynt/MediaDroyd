@@ -316,8 +316,8 @@ object PlaybackMath {
      * that matters is the two together. A display mode among [modes] that is a whole multiple of it is chosen —
      * [current] first, as switching blanks the screen a moment, then the lowest — when [canSwitch]; otherwise the
      * mode, [current] alone without switching, whose even rate is nearest within [maxChange] in [direction], with
-     * the speed factor that reaches it (see [judderSpeed]). Nothing within reach: [current] and the speed as it is,
-     * not [EvenPlan.even] (see [smoothedWhenUneven]).
+     * the speed factor that reaches it (see [judderSpeed]). Nothing within reach — or the frame rate or refresh not
+     * known —: [current] and the speed as it is, not [EvenPlan.even] (see [smoothedWhenUneven]).
      */
     fun evenPlayback(
         frameRate: Float,
@@ -329,11 +329,15 @@ object PlaybackMath {
         direction: JudderDirection,
     ): EvenPlan {
         val rate = frameRate * speed
-        if (rate <= 0f || current <= 0f) return EvenPlan(current, 1f)
+        // Not known how fast the frames come, or how fast the screen shows them: each frame shown for its own time.
+        if (rate <= 0f || current <= 0f) return EvenPlan(current, 1f, even = false)
         val candidates = if (canSwitch) listOf(current) + modes.filter { it != current }.sorted() else listOf(current)
-        // An exact whole-multiple mode: no speed change at all, the current one preferred (switching blanks the screen).
-        candidates.firstOrNull { c -> lockFactor(rate, c)?.let { kotlin.math.abs(it - 1f) <= EXACT } == true }
-            ?.let { return EvenPlan(it, 1f) }
+        // An exact whole-multiple mode, the current one preferred (switching blanks the screen): the speed as it is, but
+        // for the last hair of it — left alone, even that slips a refresh every few minutes.
+        candidates.firstNotNullOfOrNull { c ->
+            lockFactor(rate, c)?.takeIf { kotlin.math.abs(it - 1f) <= EXACT }?.let { c to it }
+        }
+            ?.let { (c, f) -> return EvenPlan(c, if (kotlin.math.abs(f - 1f) <= FLOAT_NOISE) 1f else f) }
         // An imperceptible nudge (≤ [FREE_LOCK]) that locks the rate exactly to a mode: always applied, so 29.97 on a
         // 60 Hz-only screen plays as 30 and never drifts (every n:m cadence covered), whatever the household's limit.
         val free = candidates.mapNotNull { c -> lockFactor(rate, c)?.let { f -> c to f } }
@@ -380,8 +384,11 @@ object PlaybackMath {
     private const val FITS = 0.001f
     private const val TIE = 1e-4f
 
-    /** A speed change this small or less is a true integer lock — no change worth making. */
+    /** A speed change this small or less is a true integer lock — no other mode worth switching to for it. */
     private const val EXACT = 1e-4f
+
+    /** What a float's rounding leaves of a factor of exactly 1. */
+    private const val FLOAT_NOISE = 1e-6f
 
     /** The largest speed nudge applied by itself to lock a near-even rate exactly (1 %, below hearing/seeing it). */
     private const val FREE_LOCK = 0.01f

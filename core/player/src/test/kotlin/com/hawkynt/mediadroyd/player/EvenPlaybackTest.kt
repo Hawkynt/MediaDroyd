@@ -15,6 +15,18 @@ class EvenPlaybackTest {
     ) = PlaybackMath.evenPlayback(frameRate, speed, modes, current, switch, maxChange, JudderDirection.NEAREST)
 
     @Test
+    fun `a film whose frame rate is not known is shown frame by frame for its own time, never left to judder`() {
+        assertEquals(PlaybackMath.EvenPlan(60f, 1f, even = false), plan(0f, 1.5f, listOf(60f), current = 60f))
+    }
+
+    @Test
+    fun `a rate a hair off its lock is nudged that hair, so not even one refresh slips in minutes`() {
+        val plan = plan(30f * 0.99995f, 1f, listOf(60f), current = 60f)
+        assertEquals(60f, plan.refreshHz)
+        assertEquals(1f / 0.99995f, plan.speedFactor, 1e-6f)
+    }
+
+    @Test
     fun `a mode that is a whole multiple of the film's rate is chosen, the speed untouched`() {
         assertEquals(PlaybackMath.EvenPlan(50f, 1f), plan(25f, 1f, listOf(60f, 50f, 120f), current = 60f))
     }
