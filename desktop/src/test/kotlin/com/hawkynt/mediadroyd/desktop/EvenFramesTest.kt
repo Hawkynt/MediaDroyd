@@ -10,10 +10,17 @@ class EvenFramesTest {
     private val hz60 = 1_000_000_000L / 60
 
     @Test
-    fun `off, a film plays at its speed whatever the screen's refresh`() {
+    fun `off, a film plays at its speed whatever the screen's refresh, each frame on screen for its own time`() {
         val even = EvenFrames(Settings())
         even.plan(24f, 1f, hz60)
         assertEquals(1f, even.speedFactor)
+        assertEquals(PictureAdjustment.Interpolation.EVEN, even.shown(PictureAdjustment()).interpolation)
+    }
+
+    @Test
+    fun `off, a film the screen shows evenly is left as it is`() {
+        val even = EvenFrames(Settings())
+        even.plan(30f, 1f, hz60)
         assertEquals(PictureAdjustment(), even.shown(PictureAdjustment()))
     }
 
@@ -25,10 +32,10 @@ class EvenFramesTest {
     }
 
     @Test
-    fun `on, with no even rate within reach the picture is blended at every refresh instead`() {
+    fun `on, with no even rate within reach every frame stays on screen for its own time instead`() {
         val even = EvenFrames(Settings(judderLimitPercent = 1))
         even.plan(25f, 1f, hz60)
         assertEquals(1f, even.speedFactor)
-        assertEquals(PictureAdjustment.Interpolation.HIGH, even.shown(PictureAdjustment()).interpolation)
+        assertEquals(PictureAdjustment.Interpolation.EVEN, even.shown(PictureAdjustment()).interpolation)
     }
 }

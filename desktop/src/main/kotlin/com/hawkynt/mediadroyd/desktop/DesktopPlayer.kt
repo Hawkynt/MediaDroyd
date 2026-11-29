@@ -399,7 +399,7 @@ fun DesktopPlayer(
                     drawn = AssPicture.EMPTY
                     changed = true
                 }
-            } else engine.moment(aheadMs)?.let { moment ->
+            } else engine.moment(aheadMs, refresh.periodNs)?.let { moment ->
                 // The picture as shown: smoothed where Even frames finds no even rate (EvenFrames).
                 val chosen = evenFrames.shown(state.picture)
                 val fit = state.fit

@@ -854,12 +854,11 @@ fun PhonePlayer(
     }
     LaunchedEffect(small, state.error) { if (small && state.error != null) onGrow() }
 
-    // The video's own picture correction, with the brightness swipe's gamma on top once past the maximum.
-    val reducingJudder = settings.judderLimitPercent > 0 || settings.matchRefreshRate
+    // The video's own picture correction, with the brightness swipe's gamma on top once past the maximum; every frame
+    // on screen for its own time where the screen cannot show the film's rate evenly (PlaybackMath.smoothedWhenUneven).
     val shownPicture = com.hawkynt.mediadroyd.player.PlaybackMath.smoothedWhenUneven(
         picture,
         com.hawkynt.mediadroyd.player.PlaybackMath.EvenPlan(0f, judderFactor, evenReachable),
-        reducingJudder,
     ).copy(gamma = picture.gamma * gammaBoost).let {
         // A neural upscaler saved for a video plays as Standard where this device has not passed its test.
         val neuralSaved = it.upscaler == com.hawkynt.mediadroyd.player.PictureAdjustment.Upscaler.NEURAL

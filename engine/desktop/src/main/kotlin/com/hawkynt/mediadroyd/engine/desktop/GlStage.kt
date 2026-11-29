@@ -794,7 +794,7 @@ class GlStage(
         a: PictureAdjustment,
     ): Target {
         val phase = m.phase.coerceIn(0f, 1f)
-        var weight = a.interpolation.weight(phase)
+        var weight = a.interpolation.weight(phase, m.refreshShare)
         // Across a scene cut neither a network's in-between nor a blend: the earlier picture until the later is due
         // (SceneCuts, #442). Motion has its own search's verdict.
         if (!a.interpolation.isMotionCompensated && cuts.isCut(idOf(m.shown), idOf(next)) { id ->

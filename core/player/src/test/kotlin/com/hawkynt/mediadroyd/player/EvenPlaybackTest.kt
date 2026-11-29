@@ -63,20 +63,16 @@ class EvenPlaybackTest {
     private val still = PictureAdjustment()
 
     @Test
-    fun `out of reach, the picture blends in-betweens at the screen's rate`() {
+    fun `out of reach, every frame stays on screen for its own time`() {
         val uneven = PlaybackMath.EvenPlan(60f, 1f, even = false)
-        assertEquals(
-            PictureAdjustment.Interpolation.HIGH,
-            PlaybackMath.smoothedWhenUneven(still, uneven, reducingJudder = true).interpolation,
-        )
+        assertEquals(PictureAdjustment.Interpolation.EVEN, PlaybackMath.smoothedWhenUneven(still, uneven).interpolation)
     }
 
     @Test
-    fun `an even plan, no judder reduction, or the video's own smooth motion leave the picture as it is`() {
+    fun `an even plan or the video's own smooth motion leave the picture as it is`() {
         val uneven = PlaybackMath.EvenPlan(60f, 1f, even = false)
-        assertEquals(still, PlaybackMath.smoothedWhenUneven(still, PlaybackMath.EvenPlan(60f, 1f), true))
-        assertEquals(still, PlaybackMath.smoothedWhenUneven(still, uneven, reducingJudder = false))
+        assertEquals(still, PlaybackMath.smoothedWhenUneven(still, PlaybackMath.EvenPlan(60f, 1f)))
         val own = still.copy(interpolation = PictureAdjustment.Interpolation.MOTION)
-        assertEquals(own, PlaybackMath.smoothedWhenUneven(own, uneven, reducingJudder = true))
+        assertEquals(own, PlaybackMath.smoothedWhenUneven(own, uneven))
     }
 }

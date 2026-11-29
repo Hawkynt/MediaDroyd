@@ -300,13 +300,13 @@ object PlaybackMath {
     data class EvenPlan(val refreshHz: Float, val speedFactor: Float, val even: Boolean = true)
 
     /**
-     * [picture] as shown under [plan]: with judder reduction on ([reducingJudder]) and no even rate within reach,
-     * the screen's every refresh gets an in-between blended by the time between the two frames (Smooth motion's
-     * High), so motion runs evenly at the speed as chosen — unless the video has smooth motion of its own.
+     * [picture] as shown under [plan]: with no even rate within reach — whether judder reduction is on or not — every
+     * frame on screen for its own time ([PictureAdjustment.Interpolation.EVEN]), so the screen's refreshes do not
+     * alternate between two and three per frame (3:2 judder); unless the video has smooth motion of its own.
      */
-    fun smoothedWhenUneven(picture: PictureAdjustment, plan: EvenPlan, reducingJudder: Boolean): PictureAdjustment =
-        if (reducingJudder && !plan.even && picture.interpolation == PictureAdjustment.Interpolation.OFF) {
-            picture.copy(interpolation = PictureAdjustment.Interpolation.HIGH)
+    fun smoothedWhenUneven(picture: PictureAdjustment, plan: EvenPlan): PictureAdjustment =
+        if (!plan.even && picture.interpolation == PictureAdjustment.Interpolation.OFF) {
+            picture.copy(interpolation = PictureAdjustment.Interpolation.EVEN)
         } else {
             picture
         }

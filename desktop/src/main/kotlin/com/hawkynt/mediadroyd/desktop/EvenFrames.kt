@@ -9,8 +9,8 @@ import com.hawkynt.mediadroyd.state.Settings
  * (PlaybackMath.evenPlayback): with matching on, the monitor switched to a mode whose refresh is a whole multiple of
  * the film's rate at its speed ([matcher], RefreshMatcher), put back once matching is switched off; otherwise, or where
  * no mode fits, the film run a little faster or slower — within the household's limit, in its direction — so that at
- * the screen's refresh every frame stays on screen equally long; where no such rate is within reach, the picture
- * blended at every refresh instead (PlaybackMath.smoothedWhenUneven).
+ * the screen's refresh every frame stays on screen equally long; where no such rate is within reach, every frame on
+ * screen for its own time all the same (PlaybackMath.smoothedWhenUneven).
  */
 class EvenFrames(private val settings: Settings, private val matcher: RefreshMatcher? = null) {
 
@@ -42,9 +42,7 @@ class EvenFrames(private val settings: Settings, private val matcher: RefreshMat
         even = plan.even
     }
 
-    /** [picture] as shown under the plan: blended at every refresh where Even frames is on and finds no even rate. */
-    fun shown(picture: PictureAdjustment): PictureAdjustment = PlaybackMath.smoothedWhenUneven(
-        picture, PlaybackMath.EvenPlan(0f, speedFactor, even),
-        reducingJudder = settings.judderLimitPercent > 0 || settings.matchRefreshRate && matcher != null,
-    )
+    /** [picture] as shown under the plan: every frame on screen for its own time where no even rate is reached. */
+    fun shown(picture: PictureAdjustment): PictureAdjustment =
+        PlaybackMath.smoothedWhenUneven(picture, PlaybackMath.EvenPlan(0f, speedFactor, even))
 }

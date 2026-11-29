@@ -181,6 +181,17 @@ data class PictureAdjustment(
         LOW("Low", 0.25f, "A short blend where one frame meets the next: steadier pans, nearly as sharp."),
         MEDIUM("Medium", 0.5f, "Half of each frame blended into the next: smoother pans, a little softer."),
         HIGH("High", 1f, "Each refresh shows the two frames mixed by the time between: the smoothest blend."),
+
+        /**
+         * Every frame on screen for exactly its own time (mpv's `tscale=oversample`): whole at the refreshes it covers
+         * alone, the refresh where it meets the next mixed by the shares of that refresh each covers — the blend's
+         * window one refresh wide (see [weight]'s refreshShare). No 3:2 judder, sharp but where two frames meet.
+         */
+        EVEN(
+            "Even",
+            0f,
+            "Each frame on screen for exactly its own time: only the refresh where two meet mixes them, by share.",
+        ),
         MOTION(
             "Motion",
             1f,
@@ -233,8 +244,12 @@ data class PictureAdjustment(
         /** Made by a neural network (see [NeuralInterpolation]). */
         val isNeural: Boolean get() = this in setOf(RIFE, DAIN, XVFI, FLAVR, CAIN, IFRNET)
 
-        /** How much of the next frame to show at [phase] (0 at the earlier frame's time, 1 at the next's). */
-        fun weight(phase: Float): Float {
+        /**
+         * How much of the next frame to show at [phase] (0 at the earlier frame's time, 1 at the next's) on a refresh
+         * that lasts [refreshShare] of the time between the two — what [EVEN]'s window is; 0 where it is not known.
+         */
+        fun weight(phase: Float, refreshShare: Float = 0f): Float {
+            val window = if (this == EVEN) refreshShare.coerceIn(0f, 1f) else window
             if (window == 0f) return if (phase < 0.5f) 0f else 1f
             return ((phase - (0.5f - window / 2f)) / window).coerceIn(0f, 1f)
         }

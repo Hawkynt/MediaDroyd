@@ -531,9 +531,10 @@ class DesktopPlaybackEngine(
      * next; null before the first. [aheadMs]: how far ahead of the clock the moment is seen — half the screen's
      * refresh (RefreshPeriod), as Android's stage shows a picture due within half a refresh at that refresh, so a
      * picture is on the screen as near its time as the refreshes allow rather than up to a whole one late.
+     * [refreshNs]: the screen's refresh, for the share of a frame's time one lasts (Moment.refreshShare).
      */
     @Synchronized
-    fun moment(aheadMs: Long = 0): Moment? {
+    fun moment(aheadMs: Long = 0, refreshNs: Long = 0): Moment? {
         val now = positionMs + soundDelayMs() + aheadMs
         while (true) {
             val next = pictures.peekFirst() ?: break
@@ -555,7 +556,10 @@ class DesktopPlaybackEngine(
         val ahead = pictures.iterator()
         val next = if (ahead.hasNext()) ahead.next() else null
         val after = if (ahead.hasNext()) ahead.next() else null
-        return Moment(current, shownBefore, next, after, Moment.phase(current, next, now), shownEarlier, shownOlder)
+        return Moment(
+            current, shownBefore, next, after, Moment.phase(current, next, now), shownEarlier, shownOlder,
+            Moment.refreshShare(current, next, refreshNs, speed),
+        )
     }
 
     /**
