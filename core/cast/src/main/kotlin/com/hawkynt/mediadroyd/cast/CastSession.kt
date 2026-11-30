@@ -100,9 +100,10 @@ class CastSession(
     }
 
     /**
-     * Loads [media] and plays it from [startMs] at [speed], the subtitle track [subtitle] shown (none where null).
+     * Loads [media] and plays it from [startMs] at [speed] — or stands paused there where not [autoplay] —, the
+     * subtitle track [subtitle] shown (none where null).
      */
-    fun load(media: CastMedia, startMs: Long, speed: Float, subtitle: Int?) {
+    fun load(media: CastMedia, startMs: Long, speed: Float, subtitle: Int?, autoplay: Boolean = true) {
         request(transportId(), CastMessage.MEDIA, "LOAD") {
             putJsonObject("media") {
                 put("contentId", media.url)
@@ -138,7 +139,7 @@ class CastSession(
                     }
                 }
             }
-            put("autoplay", true)
+            put("autoplay", autoplay)
             put("currentTime", startMs / 1000.0)
             put("playbackRate", speed.toDouble())
             putJsonArray("activeTrackIds") { subtitle?.let { add(JsonPrimitive(it)) } }
@@ -260,6 +261,8 @@ class CastSession(
                     lock.notifyAll()
                 }
                 "MEDIA_STATUS" -> mediaStatus(json)
+                // The receiver could not play what it was given: a codec or container it lacks, an address unreached.
+                "LOAD_FAILED" -> update(status.copy(state = State.IDLE, idleReason = LOAD_FAILED))
                 // The receiver closed its transport: the TV switched to something else.
                 "CLOSE" -> if (message.source == transport) break
             }
@@ -305,6 +308,9 @@ class CastSession(
     companion object {
         /** The Cast Default Media Receiver (Google's CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID). */
         const val DEFAULT_MEDIA_RECEIVER = "CC1AD845"
+
+        /** [Status.idleReason] where the receiver could not load the video (its LOAD_FAILED). */
+        const val LOAD_FAILED = "LOAD_FAILED"
 
         /** The device itself, as the protocol addresses it. */
         const val RECEIVER_ID = "receiver-0"

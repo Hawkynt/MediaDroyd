@@ -1,0 +1,227 @@
+package com.hawkynt.mediadroyd.engine.cast
+
+import com.hawkynt.mediadroyd.cast.CastMedia
+import com.hawkynt.mediadroyd.cast.CastServer
+import com.hawkynt.mediadroyd.cast.CastSession
+import com.hawkynt.mediadroyd.engine.MediaRequest
+import com.hawkynt.mediadroyd.engine.PlaybackEngine
+import com.hawkynt.mediadroyd.engine.PlaybackState
+import com.hawkynt.mediadroyd.engine.PlaybackTuning
+import com.hawkynt.mediadroyd.engine.Track
+import com.hawkynt.mediadroyd.engine.VideoOutput
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/**
+ * Plays on a Chromecast (README "Screens and TV"): the video the screens open is served as it is by [server] —
+ * [video] reads it, [subtitle] gives each subtitle file beside it as WebVTT — and loaded into the Default Media
+ * Receiver over the session [connect] opens (once, on first use); the receiver decodes and times every frame itself.
+ * Play, pause, seeks, the speed and the subtitles are sent to it; what it reports comes back as the engine's state and
+ * events, told through [deliver] (the screens' thread). Nothing of the picture is on the phone: [videoOutput] is kept
+ * but unused. Every message goes out on a thread of its own, never the caller's — Android allows no network on its
+ * main thread.
+ */
+class CastPlaybackEngine(
+    private val connect: () -> CastSession,
+    private val server: CastServer,
+    private val video: (path: String) -> CastServer.Source?,
+    private val subtitle: (MediaRequest.SubtitleFile) -> CastServer.Source?,
+    private val describe: (path: String) -> String? = { null },
+    private val deliver: (() -> Unit) -> Unit = { it() },
+    override val tuning: PlaybackTuning = PlaybackTuning.Mutable(),
+) : PlaybackEngine {
+
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "cast-engine").apply { isDaemon = true } }
+    private val listeners = CopyOnWriteArrayList<PlaybackEngine.Listener>()
+    @Volatile private var session: CastSession? = null
+    @Volatile private var served = emptyList<String>()
+    @Volatile private var textTracks = emptyList<Track>()
+    @Volatile private var shownText: Int? = null
+
+    // Where it stands while the receiver has not yet said: the start asked for, a seek not yet taken.
+    @Volatile private var pendingMs: Long? = null
+    @Volatile private var loaded = false
+    @Volatile private var playing = false
+    @Volatile private var current = PlaybackState.IDLE
+
+    override var openedPath: String? = null
+        private set
+
+    override val state: PlaybackState get() = current
+
+    override val isPlaying: Boolean get() = playing
+
+    override val positionMs: Long
+        get() = pendingMs ?: session?.takeIf { loaded }?.positionMs ?: 0
+
+    override val durationMs: Long get() = session?.takeIf { loaded }?.status?.durationMs ?: 0
+
+    override var videoOutput: VideoOutput? = null
+
+    override var speed: Float = 1f
+        set(value) {
+            field = value
+            if (loaded) send { it.speed(value) }
+        }
+
+    override var volume: Float = 1f
+
+    override val tracks: List<Track>
+        get() = textTracks.mapIndexed { i, t -> t.copy(selected = shownText == i + 1) }
+
+    override var subtitlesOn: Boolean
+        get() = shownText != null
+        set(value) {
+            val id = if (value) (shownText ?: 1).takeIf { it <= textTracks.size } else null
+            shownText = id
+            if (loaded) send { it.subtitle(id) }
+        }
+
+    override var secondSubtitle: String? = null
+
+    override fun open(request: MediaRequest, autoPlay: Boolean) {
+        forgetServed()
+        openedPath = request.path
+        loaded = false
+        pendingMs = request.startMs
+        textTracks = request.subtitles.mapIndexed { i, s ->
+            Track("cast-text-${i + 1}", Track.Kind.TEXT, s.language, s.label, source = i + 1)
+        }
+        shownText = if (textTracks.isNotEmpty()) 1 else null
+        setState(PlaybackState.BUFFERING)
+        val shown = shownText
+        val rate = speed
+        worker.execute {
+            val source = video(request.path)
+            if (source == null) {
+                fail("cast:unreadable")
+                return@execute
+            }
+            val url = server.serve(source)
+            val subtitles = request.subtitles.mapIndexedNotNull { i, file ->
+                subtitle(file)?.let { CastMedia.Subtitle(i + 1, server.serve(it), file.language ?: "und", file.label) }
+            }
+            served = listOf(url) + subtitles.map { it.url }
+            val media = CastMedia(
+                url = url,
+                contentType = source.contentType,
+                title = describe(request.path),
+                subtitles = subtitles,
+            )
+            val s = runCatching { session ?: connect().also(::attach) }.getOrElse {
+                fail("cast:unreachable")
+                return@execute
+            }
+            runCatching { s.load(media, request.startMs, rate, shown, autoPlay) }.onFailure { fail("cast:lost") }
+        }
+    }
+
+    override fun play() = send { it.play() }
+
+    override fun pause() = send { it.pause() }
+
+    override fun seekTo(positionMs: Long) {
+        pendingMs = positionMs
+        tell { it.onSeeked(positionMs) }
+        send { it.seek(positionMs) }
+    }
+
+    override fun select(kind: Track.Kind, id: String?) {
+        if (kind != Track.Kind.TEXT) return
+        val index = textTracks.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.plus(1)
+        shownText = index
+        send { it.subtitle(index) }
+        tell { it.onTracksChanged(tracks) }
+    }
+
+    override fun addListener(listener: PlaybackEngine.Listener) {
+        listeners += listener
+    }
+
+    override fun removeListener(listener: PlaybackEngine.Listener) {
+        listeners -= listener
+    }
+
+    /** Stops the video on the TV and leaves it; idle again. */
+    override fun close() {
+        val s = session
+        session = null
+        if (s != null) {
+            worker.execute {
+                runCatching { s.stopMedia() }
+                s.close()
+            }
+        }
+        worker.shutdown()
+        forgetServed()
+        openedPath = null
+        loaded = false
+        pendingMs = null
+        setPlaying(false)
+        setState(PlaybackState.IDLE)
+    }
+
+    private fun attach(s: CastSession) {
+        session = s
+        s.onStatus = ::onStatus
+    }
+
+    private fun onStatus(status: CastSession.Status) {
+        if (status.mediaSessionId != null && status.state != CastSession.State.IDLE) loaded = true
+        // The receiver says where it stands now: a start or seek asked for is taken.
+        if (loaded) pendingMs = null
+        when (status.state) {
+            CastSession.State.PLAYING -> {
+                setPlaying(true)
+                setState(PlaybackState.READY)
+            }
+            CastSession.State.PAUSED -> {
+                setPlaying(false)
+                setState(PlaybackState.READY)
+            }
+            CastSession.State.BUFFERING, CastSession.State.LOADING -> setState(PlaybackState.BUFFERING)
+            CastSession.State.IDLE -> when (status.idleReason) {
+                "FINISHED" -> if (current != PlaybackState.ENDED) {
+                    setPlaying(false)
+                    setState(PlaybackState.ENDED)
+                    tell { it.onEnded() }
+                }
+                CastSession.LOAD_FAILED, "ERROR" -> fail("cast:load")
+                else -> Unit
+            }
+            CastSession.State.CLOSED -> if (openedPath != null) fail("cast:closed")
+        }
+    }
+
+    private fun fail(code: String) {
+        loaded = false
+        setPlaying(false)
+        setState(PlaybackState.IDLE)
+        tell { it.onError(code) }
+    }
+
+    private fun send(what: (CastSession) -> Unit) {
+        val s = session ?: return
+        if (worker.isShutdown) return
+        worker.execute { runCatching { what(s) } }
+    }
+
+    private fun setPlaying(value: Boolean) {
+        if (playing == value) return
+        playing = value
+        tell { it.onPlayingChanged(value) }
+    }
+
+    private fun setState(value: PlaybackState) {
+        if (current == value) return
+        current = value
+        tell { it.onStateChanged(value) }
+    }
+
+    private fun tell(what: (PlaybackEngine.Listener) -> Unit) = deliver { listeners.forEach(what) }
+
+    private fun forgetServed() {
+        served.forEach(server::forget)
+        served = emptyList()
+    }
+}
