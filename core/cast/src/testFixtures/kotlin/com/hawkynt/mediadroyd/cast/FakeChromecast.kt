@@ -7,8 +7,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
-import java.io.PipedInputStream
-import java.io.PipedOutputStream
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -25,10 +23,12 @@ class FakeChromecast(
     @Volatile var durationS: Double = 3600.5,
     val unreadable: Set<String> = emptySet(),
 ) : AutoCloseable {
-    private val toSession = PipedInputStream(1 shl 16)
-    private val fromFake = PipedOutputStream(toSession)
-    private val fromSession = PipedOutputStream()
-    private val intoFake = PipedInputStream(fromSession, 1 shl 16)
+    private val down = BytePipe()
+    private val up = BytePipe()
+    private val toSession = down.input
+    private val fromFake = down.output
+    private val fromSession = up.output
+    private val intoFake = up.input
 
     /**
      * The other end of the fake, for CastSession. Closed by the session, only its own side closes — what it wrote
@@ -41,6 +41,9 @@ class FakeChromecast(
 
     /** Every message the session sent, in order. */
     val heard = LinkedBlockingQueue<Pair<CastMessage, JsonObject>>()
+
+    // Every type heard, kept for the failure message.
+    private val log = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     @Volatile var launched = running
     @Volatile var state = "IDLE"
@@ -77,6 +80,7 @@ class FakeChromecast(
             val m = runCatching { CastMessage.read(intoFake) }.getOrNull() ?: break
             val json = Json.parseToJsonElement(m.json ?: "{}").jsonObject
             heard += m to json
+            log += json["type"]?.jsonPrimitive?.content ?: "?"
             lastTo = m.source
             val id = json["requestId"]?.jsonPrimitive?.long ?: 0
             when (json["type"]?.jsonPrimitive?.content) {
@@ -137,9 +141,13 @@ class FakeChromecast(
         mediaStatus(to, id)
     }
 
-    /** Sends [json] on [namespace] to [to], as from [from]. */
-    fun send(to: String, namespace: String, json: String, from: String = "receiver-0") =
-        synchronized(fromFake) { CastMessage.write(fromFake, CastMessage(from, to, namespace, json)) }
+    /**
+     * Sends [json] on [namespace] to [to], as from [from]. Into a connection the session has closed it is lost, as a
+     * real receiver's reply would be — the fake goes on reading what the session sent before.
+     */
+    fun send(to: String, namespace: String, json: String, from: String = "receiver-0") {
+        runCatching { synchronized(fromFake) { CastMessage.write(fromFake, CastMessage(from, to, namespace, json)) } }
+    }
 
     private fun receiverStatus(to: String, id: Long) {
         val apps = if (launched) {
@@ -178,7 +186,7 @@ class FakeChromecast(
     /** The next message the session sent of [type], skipping heartbeats and the like. */
     fun next(type: String): Pair<CastMessage, JsonObject> {
         while (true) {
-            val m = heard.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("no $type")
+            val m = heard.poll(5, TimeUnit.SECONDS) ?: throw AssertionError("no $type; heard $log")
             if (m.second["type"]?.jsonPrimitive?.content == type) return m
         }
     }

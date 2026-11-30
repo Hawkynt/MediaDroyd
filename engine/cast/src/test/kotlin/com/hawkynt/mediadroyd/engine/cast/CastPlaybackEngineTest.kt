@@ -21,7 +21,6 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.net.URL
-import java.util.Collections
 
 class CastPlaybackEngineTest {
     @Volatile private var now = 0L
@@ -30,7 +29,7 @@ class CastPlaybackEngineTest {
     private val server = CastServer("127.0.0.1")
     private val video = ByteArray(4096) { it.toByte() }
     private val vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHallo\n".toByteArray()
-    private val events = Collections.synchronizedList(mutableListOf<String>())
+    private val events = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     private val engine = CastPlaybackEngine(
         connect = { CastSession(fake.link, clock, heartbeatMs = 20).also { it.connect() } },

@@ -153,6 +153,8 @@ class CastPlaybackEngine(
     }
 
     /** Stops the video on the TV and leaves it; idle again. */
+    // One at a time with what the receiver reports (onStatus, fail): closing is the last word.
+    @Synchronized
     override fun close() {
         val s = session
         session = null
@@ -178,6 +180,7 @@ class CastPlaybackEngine(
         s.onStatus = ::onStatus
     }
 
+    @Synchronized
     private fun onStatus(status: CastSession.Status) {
         if (openedPath == null) return
         if (!loaded && status.mediaSessionId != null && status.state != CastSession.State.IDLE) {
@@ -211,7 +214,9 @@ class CastPlaybackEngine(
         }
     }
 
+    @Synchronized
     private fun fail(code: String) {
+        if (openedPath == null) return
         loaded = false
         setPlaying(false)
         setState(PlaybackState.IDLE)
