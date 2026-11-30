@@ -105,6 +105,46 @@ class SkipFinderTest {
     }
 
     @Test
+    fun `an episode no neighbour shares an intro with yet is compared with others before it counts as having none`() {
+        // A season as The Rings of Power's third: the premiere opens without the titles, the third episode's lie
+        // past the opening looked at (a cold open over ten minutes); the others share them.
+        val season = (1..5).map { "/show/s$it.mkv" }
+        fun open(n: Int) = when (n) {
+            1, 3 -> noise(500.0, 600 + n)
+            else -> noise(10.0 * n + 5, 100 + n) + theme + noise(400.0, 200 + n)
+        }
+        val store = StateStore(Memory())
+        val finder = SkipFinder(store) { location, closing ->
+            val n = season.indexOf(location) + 1
+            if (closing) IntroCredits.SoundPrint(closing(n), 2_000_000) else IntroCredits.SoundPrint(open(n), 0)
+        }
+        // Watched one after the other.
+        for (i in season.indices) finder.around(season, i)
+        for (n in listOf(2, 4, 5)) {
+            // The theme from 10 n + 5 s, found a second into it as in the other tests.
+            assertEquals(10_000.0 * n + 6_000, store.foundSkipFor(season[n - 1])!!.introStartMs!!.toDouble(), 1_000.0)
+        }
+        assertNull(store.foundSkipFor(season[0])!!.intro)
+        assertNull(store.foundSkipFor(season[2])!!.intro)
+        // Settled: no episode is compared again and again.
+        assertTrue(season.indices.all { finder.steps(season, it).isEmpty() })
+    }
+
+    @Test
+    fun `a find is not undone by a neighbour that shares nothing`() {
+        val store = StateStore(Memory())
+        val finder = finder(store)
+        finder.around(episodes, 2)
+        val found = store.foundSkipFor(episodes[2])!!.intro
+        assertNotNull(found)
+        finder.keep(SkipFinder.Step(SkipFinder.Part.INTRO, episodes[2], episodes[0]), mapOf(
+            episodes[2] to SkipFinder.Found(null),
+            episodes[0] to SkipFinder.Found(null),
+        ))
+        assertEquals(found, store.foundSkipFor(episodes[2])!!.intro)
+    }
+
+    @Test
     fun `each opening and closing is decoded once, however many pairs it is in`() {
         finder(StateStore(Memory())).around(episodes, 1)
         assertEquals(asked.size, asked.toSet().size)

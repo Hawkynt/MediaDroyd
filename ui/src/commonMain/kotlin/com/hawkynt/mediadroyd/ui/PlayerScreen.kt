@@ -332,12 +332,13 @@ fun PlayerScreen(state: PlayerScreenState, platform: PlayerPlatform, modifier: M
         val queue = session.queue.map { it.videoPath }
         // What is kept already around this episode, found or not, before anything is looked at again.
         // A movie's credits alone, from its last part's own closing; no intro looked for (#555).
-        val steps = if (session.current.movie) {
+        fun stepsNow() = if (session.current.movie) {
             finder.steps(queue, session.index, alone = true)
                 .filter { step -> session.queue.firstOrNull { it.videoPath == step.a }?.lastPart != false }
         } else {
             finder.steps(queue, session.index)
         }
+        val steps = stepsNow()
         platform.log("skips: episode ${session.index + 1} of ${queue.size}, ${steps.size} steps to take")
         for (offset in -3..1) {
             val location = queue.getOrNull(session.index + offset) ?: continue
@@ -351,7 +352,12 @@ fun PlayerScreen(state: PlayerScreenState, platform: PlayerPlatform, modifier: M
                 },
             )
         }
-        for (step in steps) {
+        // One step at a time, asked for again after each: what one finds decides the next (an intro not shared with
+        // one neighbour is looked for with another, SkipFinder.steps).
+        val taken = HashSet<SkipFinder.Step>()
+        while (true) {
+            val step = stepsNow().firstOrNull { it !in taken } ?: break
+            taken += step
             val began = System.nanoTime()
             val found = withContext(Dispatchers.Default) { runCatching { finder.find(step) }.getOrNull() }
             // Which episode and what was found, by place in the queue rather than by name (#548).

@@ -66,13 +66,19 @@ data class FoundSkip(
     val introVersion: Int = 0,
     /** The finder that looked for the credits ([CREDITS_VERSION]); 0: one from before finds carried it. */
     val creditsVersion: Int = 0,
+    /**
+     * The neighbours the opening was compared with while no intro was found (SkipFinder): an episode counts as having
+     * none only once it shared none with several.
+     */
+    val introTried: List<String> = emptyList(),
 ) {
     companion object {
         /**
          * The finder's version for intros, raised whenever it finds them better: a find of an older one is looked at
-         * again (#559). 1: edge to edge, no second inside (#553).
+         * again (#559). 1: edge to edge, no second inside (#553); 2: compared with up to three neighbours before an
+         * episode counts as having none, and an intro may begin up to fifteen minutes in.
          */
-        const val INTRO_VERSION = 1
+        const val INTRO_VERSION = 2
 
         /**
          * The finder's version for credits, raised whenever it finds them better: a find of an older one is looked at
