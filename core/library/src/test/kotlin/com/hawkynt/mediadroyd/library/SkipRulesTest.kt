@@ -125,10 +125,12 @@ class SkipRulesTest {
     @Test
     fun anIntroCountsOnlyNearTheStartAndCreditsOnlyNearTheEnd() {
         val episode = 45 * 60_000L
-        // The intro where it begins in the opening: the first quarter, at most ten minutes (#554).
+        // The intro where it begins in the opening: the first quarter, at most fifteen minutes (#554) — The Rings of
+        // Power's titles come 10:20 into an episode of 58 minutes, after its cold open.
         assertEquals(400_000L, SkipRules.skipTarget(310_000, 300_000L..400_000L, episode))
         assertNull(SkipRules.skipTarget(1_210_000, 1_200_000L..1_300_000L, episode))
-        assertNull(SkipRules.skipTarget(11 * 60_000L + 5_000, 11 * 60_000L..12 * 60_000L, 3 * 3_600_000L))
+        assertEquals(720_000L, SkipRules.skipTarget(625_000, 620_000L..720_000L, 58 * 60_000L))
+        assertNull(SkipRules.skipTarget(16 * 60_000L + 5_000, 16 * 60_000L..17 * 60_000L, 3 * 3_600_000L))
         // Credits where they begin in the last quarter and the last twenty minutes.
         assertEquals(SkipRules.Credits.End, SkipRules.creditsAction(2_600_000, listOf(2_590_000L..episode), episode))
         assertNull(SkipRules.creditsAction(1_210_000, listOf(1_200_000L..1_300_000L), episode))

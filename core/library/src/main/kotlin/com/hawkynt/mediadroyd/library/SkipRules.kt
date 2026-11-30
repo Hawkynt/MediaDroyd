@@ -27,7 +27,7 @@ object SkipRules {
             ?: intro?.let { it.startMs..it.endMs }
 
     /** The longest stretch of a video's start an intro may begin in ([openingMs]). */
-    const val OPENING_MS = 10 * 60_000L
+    const val OPENING_MS = 15 * 60_000L
 
     /**
      * How far into a video [durationMs] long an intro may begin: its first quarter, so a short episode's credits stay
