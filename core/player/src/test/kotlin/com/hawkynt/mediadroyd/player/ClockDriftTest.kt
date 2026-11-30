@@ -113,4 +113,14 @@ class ClockDriftTest {
         }
         assertEquals(0.9997, drift.ratio.toDouble(), 5e-5)
     }
+
+    @Test
+    fun `the screen's real refresh and the media clock's pace are read on their own, for a screen of no known mode`() {
+        val drift = ClockDrift()
+        assertEquals(0f, drift.realHz, 0f)
+        assertEquals(1f, drift.skew, 0f)
+        feed(drift, 20.0, realHz = 143.86, nominalHz = 144f, skew = 1.0004)
+        assertEquals(143.86f, drift.realHz, 0.01f)
+        assertEquals(1.0004f, drift.skew, 2e-5f)
+    }
 }

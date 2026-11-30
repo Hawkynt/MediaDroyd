@@ -96,14 +96,25 @@ class ClockDrift(private val minWindowNs: Long = MIN_WINDOW_NS) {
         sumWM = 0.0
     }
 
+    /** The screen's refresh as measured, in Hz; 0 before enough of it is. */
+    val realHz: Float
+        get() = if (vsyncNs < minWindowNs || vsyncs == 0L) 0f else (vsyncs * 1e9 / vsyncNs).toFloat()
+
+    /** How fast the media clock runs against the wall clock, the speed taken out; 1 before enough of it is measured. */
+    val skew: Float
+        get() {
+            val span = if (n > 1) wall - firstWall else 0.0
+            if (span * 1e9 < minWindowNs) return 1f
+            return ((n * sumWM - sumW * sumM) / (n * sumWW - sumW * sumW)).toFloat()
+        }
+
     /** The factor a frame rate is multiplied by to meet the nominal refresh as the screen really runs; 1 unmeasured. */
     val ratio: Float
         get() {
+            val real = realHz
             val span = if (n > 1) wall - firstWall else 0.0
-            if (vsyncNs < minWindowNs || span * 1e9 < minWindowNs || vsyncs == 0L || nominalHz <= 0f) return 1f
-            val realHz = vsyncs * 1e9 / vsyncNs
-            val skew = (n * sumWM - sumW * sumM) / (n * sumWW - sumW * sumW)
-            return (skew * nominalHz / realHz).toFloat()
+            if (real <= 0f || span * 1e9 < minWindowNs || nominalHz <= 0f) return 1f
+            return skew * nominalHz / real
         }
 
     private companion object {

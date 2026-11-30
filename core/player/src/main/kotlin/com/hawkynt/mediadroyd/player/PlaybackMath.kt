@@ -387,8 +387,11 @@ object PlaybackMath {
     /** A speed change this small or less is a true integer lock — no other mode worth switching to for it. */
     private const val EXACT = 1e-4f
 
-    /** What a float's rounding leaves of a factor of exactly 1. */
-    private const val FLOAT_NOISE = 1e-6f
+    /**
+     * A factor this near 1 is left at 1: rounding (a mode listed as 23.976 for 24000/1001), not drift — a refresh
+     * would slip less than once an hour.
+     */
+    private const val FLOAT_NOISE = 1e-5f
 
     /** The largest speed nudge applied by itself to lock a near-even rate exactly (1 %, below hearing/seeing it). */
     private const val FREE_LOCK = 0.01f

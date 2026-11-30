@@ -373,7 +373,7 @@ fun PhonePlayer(
         while (true) {
             // The film's rate as the screen really sees it: a lock to the nominal refresh alone still slips a refresh
             // every few seconds where the panel or the sound's clock runs a little off (judder all the same).
-            val frameRate = engine.frameRate * clockDrift.ratio
+            val frameRate = PlaybackMath.standardFrameRate(engine.frameRate) * clockDrift.ratio
             val window = displayActivity?.window
             val display = window?.decorView?.display
             val onOtherScreen = PlayerWindow.displayRefreshHz

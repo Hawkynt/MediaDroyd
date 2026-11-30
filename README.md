@@ -625,6 +625,11 @@ details, Files, Settings and the player — are shared (`:ui`, Compose Multiplat
   for the program only, which Windows undoes itself however it ends; Linux on X11: XRandR through `xrandr`). Under
   Wayland the compositor keeps the screen's mode to itself, so the row does not show there; Even frames keeps the
   frames even at the mode the monitor has.
+- Even frames locks to the monitor as it really refreshes and to the sound's clock as it really runs, measured while
+  the video plays, as on the phone; the speed is nudged without a seek — the sound's tempo changed as it plays
+  (FFmpeg's `atempo` takes the new tempo running, so nothing it holds is dropped and nothing clicks), the clock going
+  on from where it stands — so a nudge shows no picture twice and leaves none out. A speed the household chooses
+  starts the sound afresh from where it is, as before.
 - Not on the desktop: the second screen and casting, the phone's lock and gestures for volume and brightness, the NPU.
 
 </details>
