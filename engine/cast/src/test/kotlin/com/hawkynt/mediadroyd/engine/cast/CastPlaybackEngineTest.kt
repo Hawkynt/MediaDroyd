@@ -113,6 +113,14 @@ class CastPlaybackEngineTest {
     }
 
     @Test
+    fun `told to play before the TV has even connected, it plays once loaded`() {
+        // As the player opens each video: paused, then play at once.
+        engine.open(episode, autoPlay = false)
+        engine.play()
+        waitFor("playing") { engine.isPlaying && fake.state == "PLAYING" }
+    }
+
+    @Test
     fun `pause, play, a seek and the speed reach the TV, and are heard`() {
         engine.open(episode.copy(startMs = 0))
         waitFor("playing") { engine.isPlaying }

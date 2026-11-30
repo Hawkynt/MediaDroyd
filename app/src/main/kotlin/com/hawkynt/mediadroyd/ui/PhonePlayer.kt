@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -70,6 +71,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.hawkynt.mediadroyd.R
 import com.hawkynt.mediadroyd.ui.resources.Res
 import com.hawkynt.mediadroyd.ui.resources.ic_phonelink_lock
+import com.hawkynt.mediadroyd.ui.resources.ic_cast
+import com.hawkynt.mediadroyd.ui.resources.ic_cast_connected
 import com.hawkynt.mediadroyd.ui.resources.ic_tv
 import org.jetbrains.compose.resources.painterResource
 import com.hawkynt.mediadroyd.engine.PlaybackEngine
@@ -266,9 +269,29 @@ fun PhonePlayer(
             placeholders = demo,
         )
     }
+    // The engine the screens hold: the phone's own, or a Chromecast's once the video is cast (README "Screens and TV").
+    val handover = remember { com.hawkynt.mediadroyd.engine.HandoverEngine(engine) }
+    val castDevices = remember { com.hawkynt.mediadroyd.player.CastDevices(context) }
+    val casting = remember {
+        com.hawkynt.mediadroyd.player.PhoneCasting(
+            context,
+            handover,
+            engine,
+            files = { com.hawkynt.mediadroyd.data.SourceAccess.resolve(context, it) },
+            describe = { path -> queue.firstOrNull { it.videoPath == path }?.title },
+        )
+    }
+    // The Chromecast playing, or null; and whether the list of them is open.
+    var castingTo by remember { mutableStateOf<com.hawkynt.mediadroyd.player.CastDevices.Device?>(null) }
+    var choosingCast by remember { mutableStateOf(false) }
+    val castList by castDevices.devices.collectAsState()
+    DisposableEffect(castDevices) {
+        castDevices.start()
+        onDispose { castDevices.stop() }
+    }
     // The queue, the video's picture and look, what is open over the player — the same on both platforms.
     val state = remember {
-        PlayerScreenState(queue, startIndex, store, engine, autoAdvance, demo = demo, more = more)
+        PlayerScreenState(queue, startIndex, store, handover, autoAdvance, demo = demo, more = more)
             .also { shared[0] = it }
     }
     val session = state.session
@@ -371,6 +394,13 @@ fun PhonePlayer(
     // Checked again when the speed changes and every few seconds: a new video, a switched mode, a second screen.
     LaunchedEffect(engine, speed) {
         while (true) {
+            // Cast, the Chromecast times every frame itself: nothing of this screen's to even out.
+            if (castingTo != null) {
+                judderFactor = 1f
+                evenReachable = true
+                delay(3000)
+                continue
+            }
             // The film's rate as the screen really sees it: a lock to the nominal refresh alone still slips a refresh
             // every few seconds where the panel or the sound's clock runs a little off (judder all the same).
             val frameRate = PlaybackMath.standardFrameRate(engine.frameRate) * clockDrift.ratio
@@ -576,10 +606,12 @@ fun PhonePlayer(
     // shows its chrome without playing them.
     suspend fun openOnMain(request: com.hawkynt.mediadroyd.engine.MediaRequest) =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-            engine.open(request, autoPlay = false)
+            // Through the engine the screens hold: on the phone, or on the Chromecast the video was cast to — and
+            // known there, so casting hands the video open on.
+            handover.open(request, autoPlay = false)
             if (!demo) {
-                routeAtOnce[0]?.invoke()
-                engine.play()
+                if (handover.active === engine) routeAtOnce[0]?.invoke()
+                handover.play()
             }
         }
 
@@ -609,7 +641,20 @@ fun PhonePlayer(
             askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    DisposableEffect(queuePlayer) {
+    DisposableEffect(queuePlayer, castingTo) {
+        // Cast, the controls follow the Chromecast (EngineSessionPlayer over the engine handed to), and the app stays
+        // alive with the phone locked: playback goes on on the TV, the skips with it.
+        val castControls = castingTo?.let {
+            com.hawkynt.mediadroyd.player.EngineSessionPlayer(
+                handover,
+                title = { session.current.title },
+                subtitle = { session.current.subtitle },
+                hasNext = { session.hasNext },
+                onNext = { session.next() },
+                onPrevious = { session.previous() },
+            )
+        }
+        if (castControls != null) com.hawkynt.mediadroyd.player.PlaybackService.start(context)
         val controls = queuePlayer.publish(
             context,
             id = "mediadroyd-player",
@@ -625,8 +670,15 @@ fun PhonePlayer(
             subtitle = { session.current.subtitle },
             posterPath = { session.current.posterPath },
             onPosted = { com.hawkynt.mediadroyd.player.PlaybackService.latest = it },
+            instead = castControls,
         )
-        onDispose { controls.close() }
+        onDispose {
+            controls.close()
+            castControls?.detach()
+            if (castControls != null && !PlayerWindow.elsewhere) {
+                com.hawkynt.mediadroyd.player.PlaybackService.stop(context)
+            }
+        }
     }
 
     // Child lock: while locked every touch and key but volume is ignored; holding the lock symbol unlocks.
@@ -674,6 +726,8 @@ fun PhonePlayer(
         engine.addListener(listener)
         onDispose {
             engine.removeListener(listener)
+            // The TV stops with the player.
+            casting.stop()
             engine.close()
         }
     }
@@ -1311,6 +1365,42 @@ fun PhonePlayer(
 
         @Composable
         override fun BoxScope.Stage() {
+            // The Chromecasts to play on, and stopping the one playing (README "Screens and TV").
+            if (choosingCast) {
+                val path = session.current.videoPath
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { choosingCast = false },
+                    title = { Text(castingTo?.let { "Playing on ${it.name}" } ?: "Play on a TV") },
+                    text = {
+                        androidx.compose.foundation.layout.Column {
+                            if (castingTo == null && !casting.canCast(path)) {
+                                Text("A Chromecast cannot play this file's format; it stays on this phone.")
+                            } else if (castingTo == null) {
+                                for (device in castList) {
+                                    TextButton(
+                                        onClick = {
+                                            choosingCast = false
+                                            castingTo = device.takeIf { casting.castTo(it) }
+                                        },
+                                    ) { Text(device.name) }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        if (castingTo != null) {
+                            TextButton(
+                                onClick = {
+                                    choosingCast = false
+                                    casting.stop()
+                                    castingTo = null
+                                },
+                            ) { Text("Back to this phone") }
+                        }
+                    },
+                    dismissButton = { TextButton(onClick = { choosingCast = false }) { Text("Close") } },
+                )
+            }
             // The demo library's videos are empty placeholders: their picture stands in for the video,
             // showing through the player's (then transparent) shutter beneath its controls.
             if (demo) PosterImage(queue[index].posterPath, contentScale = ContentScale.Crop)
@@ -1421,6 +1511,21 @@ fun PhonePlayer(
         // The phone's second screen: the film there while the phone keeps the controls, and the phone darkened.
         @Composable
         override fun RowScope.TopBarButtons() {
+            // A Chromecast on the network, or one playing: the list to cast to, or to stop casting.
+            if (castList.isNotEmpty() || castingTo != null) {
+                IconButton(
+                    onClick = {
+                        choosingCast = true
+                        keepControls()
+                    },
+                ) {
+                    Icon(
+                        painterResource(if (castingTo != null) Res.drawable.ic_cast_connected else Res.drawable.ic_cast),
+                        contentDescription = castingTo?.let { "Playing on ${it.name}" } ?: "Play on a TV",
+                        tint = if (castingTo != null) MaterialTheme.colorScheme.primary else Color.White,
+                    )
+                }
+            }
             if (externalDisplay != null) {
                 IconButton(
                     onClick = {

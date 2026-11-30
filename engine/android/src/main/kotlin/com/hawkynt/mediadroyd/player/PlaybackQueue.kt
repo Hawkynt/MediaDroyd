@@ -31,7 +31,10 @@ class PlaybackQueue(
         subtitle: () -> String?,
         posterPath: () -> String?,
         onPosted: (Notification) -> Unit,
+        // Another player the controls follow instead of this queue's ExoPlayer — a Chromecast's (EngineSessionPlayer).
+        instead: androidx.media3.common.Player? = null,
     ): AutoCloseable {
+        val player = instead ?: player
         val session = androidx.media3.session.MediaSession.Builder(context, player).setId(id).build()
         val notifications = PlaybackNotification.attach(
             context, player, session, smallIcon, open, title, subtitle, posterPath, onPosted,

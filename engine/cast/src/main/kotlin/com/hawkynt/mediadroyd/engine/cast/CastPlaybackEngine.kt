@@ -41,6 +41,9 @@ class CastPlaybackEngine(
     // Where it stands while the receiver has not yet said: the start asked for, a seek not yet taken.
     @Volatile private var pendingMs: Long? = null
     @Volatile private var loaded = false
+
+    // Whether the household wants it to play: told before the receiver has loaded the video, it is applied then.
+    @Volatile private var wantPlay = false
     @Volatile private var playing = false
     @Volatile private var current = PlaybackState.IDLE
 
@@ -83,6 +86,7 @@ class CastPlaybackEngine(
         forgetServed()
         openedPath = request.path
         loaded = false
+        wantPlay = autoPlay
         pendingMs = request.startMs
         textTracks = request.subtitles.mapIndexed { i, s ->
             Track("cast-text-${i + 1}", Track.Kind.TEXT, s.language, s.label, source = i + 1)
@@ -112,13 +116,19 @@ class CastPlaybackEngine(
                 fail("cast:unreachable")
                 return@execute
             }
-            runCatching { s.load(media, request.startMs, rate, shown, autoPlay) }.onFailure { fail("cast:lost") }
+            runCatching { s.load(media, request.startMs, rate, shown, wantPlay) }.onFailure { fail("cast:lost") }
         }
     }
 
-    override fun play() = send { it.play() }
+    override fun play() {
+        wantPlay = true
+        if (loaded) send { it.play() }
+    }
 
-    override fun pause() = send { it.pause() }
+    override fun pause() {
+        wantPlay = false
+        if (loaded) send { it.pause() }
+    }
 
     override fun seekTo(positionMs: Long) {
         pendingMs = positionMs
@@ -147,6 +157,8 @@ class CastPlaybackEngine(
         val s = session
         session = null
         if (s != null) {
+            // What the receiver says from now on is about a video no longer open here.
+            s.onStatus = {}
             worker.execute {
                 runCatching { s.stopMedia() }
                 s.close()
@@ -167,7 +179,13 @@ class CastPlaybackEngine(
     }
 
     private fun onStatus(status: CastSession.Status) {
-        if (status.mediaSessionId != null && status.state != CastSession.State.IDLE) loaded = true
+        if (openedPath == null) return
+        if (!loaded && status.mediaSessionId != null && status.state != CastSession.State.IDLE) {
+            loaded = true
+            // Play or pause asked for while it loaded: the receiver brought in line.
+            if (wantPlay && status.state == CastSession.State.PAUSED) send { it.play() }
+            if (!wantPlay && status.state == CastSession.State.PLAYING) send { it.pause() }
+        }
         // The receiver says where it stands now: a start or seek asked for is taken.
         if (loaded) pendingMs = null
         when (status.state) {
