@@ -79,6 +79,65 @@ class PictureAdjustmentTest {
     }
 
     @Test
+    fun `Even mixes a refresh by the shares of it each frame covers`() {
+        val even = PictureAdjustment.Interpolation.EVEN
+        // 24 fps on 60 Hz: a refresh is 0.4 of a frame; the change at 0.5 lies inside refreshes centred 0.3 to 0.7.
+        assertEquals(0f, even.weight(0.3f, refreshShare = 0.4f), 1e-6f)
+        assertEquals(0.25f, even.weight(0.4f, refreshShare = 0.4f), 1e-6f)
+        assertEquals(0.5f, even.weight(0.5f, refreshShare = 0.4f), 1e-6f)
+        assertEquals(1f, even.weight(0.7f, refreshShare = 0.4f), 1e-6f)
+        // Without a refresh to go by, the frame changes at once, half-way, as with Off.
+        assertEquals(0f, even.weight(0.49f), 0f)
+        assertEquals(1f, even.weight(0.51f), 0f)
+        // A screen slower than the film: the whole interval blends, as with High.
+        assertEquals(0.25f, even.weight(0.25f, refreshShare = 3f), 1e-6f)
+    }
+
+    /**
+     * The light each frame gets, in refreshes, with [interpolation] on a screen whose refresh lasts [share] of a frame
+     * (frame rate × speed ÷ refresh rate), the first refresh's centre [offset] frames in; the frames far from both ends.
+     */
+    private fun light(interpolation: PictureAdjustment.Interpolation, share: Double, offset: Double): List<Double> {
+        val refreshes = 2000
+        val light = DoubleArray((refreshes * share).toInt() + 3)
+        for (k in 0 until refreshes) {
+            val t = offset + k * share
+            val frame = kotlin.math.floor(t).toInt()
+            val next = interpolation.weight((t - frame).toFloat(), refreshShare = share.toFloat()).toDouble()
+            light[frame] += 1 - next
+            light[frame + 1] += next
+        }
+        return light.toList().subList(3, light.size - 3)
+    }
+
+    @Test
+    fun `Off shows a 24 fps film on a 60 Hz screen for 2, 3, 2, 3 refreshes`() {
+        assertEquals(setOf(2.0, 3.0), light(PictureAdjustment.Interpolation.OFF, 24.0 / 60, 0.07).toSet())
+    }
+
+    @Test
+    fun `with Even every frame of a 24 fps film is on a 60 Hz screen for two and a half refreshes`() {
+        for (offset in listOf(0.0, 0.07, 0.13, 0.21, 0.33)) {
+            light(PictureAdjustment.Interpolation.EVEN, 24.0 / 60, offset).forEach { assertEquals(2.5, it, 1e-3) }
+        }
+    }
+
+    @Test
+    fun `with Even no n to m pattern is left, whatever the film's rate, the speed and the screen's refresh`() {
+        val rates = listOf(23.976, 24.0, 25.0, 29.97, 30.0, 48.0, 50.0, 59.94)
+        val speeds = listOf(0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0)
+        val screens = listOf(50.0, 59.94, 60.0, 75.0, 90.0, 120.0, 144.0, 165.0)
+        for (rate in rates) for (speed in speeds) for (hz in screens) {
+            val share = rate * speed / hz
+            if (share > 1.0) continue // more frames than refreshes: no frame can have a whole refresh of its own
+            for (offset in listOf(0.0, 0.31, 0.77)) {
+                val frames = light(PictureAdjustment.Interpolation.EVEN, share, offset)
+                frames.forEach { assertEquals("$rate fps × $speed on $hz Hz", 1 / share, it, 1e-3) }
+            }
+        }
+    }
+
+    @Test
     fun `one noise slider removes noise to the left and adds grain to the right`() {
         val clean = PictureAdjustment(noise = -1f)
         assertEquals(2f, clean.denoiseKernel()!!.radius, 0f)

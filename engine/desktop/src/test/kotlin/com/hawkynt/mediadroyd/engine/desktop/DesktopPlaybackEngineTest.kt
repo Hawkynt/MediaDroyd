@@ -448,6 +448,25 @@ class DesktopPlaybackEngineTest {
     }
 
     @Test
+    fun `a speed nudge of a fraction of a percent carries the clock on, no seek, the pictures kept`() {
+        val sink = ManualSink()
+        DesktopPlaybackEngine(PlaybackTuning.Mutable()) { sink }.use { engine ->
+            engine.open(MediaRequest(clip))
+            waitFor { engine.isPlaying && engine.picture() != null }
+            sink.playedMs = 200
+            val flushes = sink.flushed
+            val from = engine.positionMs
+            engine.speed = 1.004f
+            // Taken in by the reader: the clock goes on from where it stood, at the new pace.
+            waitFor { engine.clockPace == 1.004f }
+            assertEquals(from, engine.positionMs)
+            sink.playedMs = 1_200
+            assertEquals(from + 1_004L, engine.positionMs)
+            assertEquals(flushes, sink.flushed)
+        }
+    }
+
+    @Test
     fun `the loudness setting turns the sound down or up on its way to the output`() {
         val untouched = decodedPeak(clip)
         val quieter = playedPeak(clip, PlaybackTuning.Mutable().apply { loudnessDb = -20f })

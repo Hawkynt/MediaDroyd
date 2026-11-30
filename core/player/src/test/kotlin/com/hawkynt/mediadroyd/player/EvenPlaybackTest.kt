@@ -15,6 +15,18 @@ class EvenPlaybackTest {
     ) = PlaybackMath.evenPlayback(frameRate, speed, modes, current, switch, maxChange, JudderDirection.NEAREST)
 
     @Test
+    fun `a film whose frame rate is not known is shown frame by frame for its own time, never left to judder`() {
+        assertEquals(PlaybackMath.EvenPlan(60f, 1f, even = false), plan(0f, 1.5f, listOf(60f), current = 60f))
+    }
+
+    @Test
+    fun `a rate a hair off its lock is nudged that hair, so not even one refresh slips in minutes`() {
+        val plan = plan(30f * 0.99995f, 1f, listOf(60f), current = 60f)
+        assertEquals(60f, plan.refreshHz)
+        assertEquals(1f / 0.99995f, plan.speedFactor, 1e-6f)
+    }
+
+    @Test
     fun `a mode that is a whole multiple of the film's rate is chosen, the speed untouched`() {
         assertEquals(PlaybackMath.EvenPlan(50f, 1f), plan(25f, 1f, listOf(60f, 50f, 120f), current = 60f))
     }
@@ -54,6 +66,44 @@ class EvenPlaybackTest {
         assertEquals(1f, plan.speedFactor)
     }
 
+    // An imperceptible speed nudge (≤ 1 %) that locks the film exactly to the screen is applied by itself, even with
+    // the household's judder limit off (maxChange 0): 29.97 or 59.94 on a 60 Hz-only screen no longer drift (n:m).
+
+    @Test
+    fun `29,97 fps on a 60 Hz-only screen locks to 30 by itself, the judder limit off`() {
+        val plan = plan(29.97f, 1f, listOf(60f), current = 60f, switch = false, maxChange = 0f)
+        assertEquals(60f, plan.refreshHz)
+        assertEquals(30f / 29.97f, plan.speedFactor, 1e-5f)
+        assertEquals(true, plan.even)
+    }
+
+    @Test
+    fun `59,94 fps on a 60 Hz-only screen locks to 60 by itself`() {
+        val plan = plan(59.94f, 1f, listOf(60f), current = 60f, switch = false, maxChange = 0f)
+        assertEquals(60f / 59.94f, plan.speedFactor, 1e-5f)
+        assertEquals(true, plan.even)
+    }
+
+    @Test
+    fun `23,976 fps on a 120 Hz screen locks to 24 by itself, the judder limit off`() {
+        val plan = plan(23.976f, 1f, listOf(120f), current = 120f, switch = false, maxChange = 0f)
+        assertEquals(24f / 23.976f, plan.speedFactor, 1e-5f)
+        assertEquals(true, plan.even)
+    }
+
+    @Test
+    fun `an exact mode is preferred over nudging the speed on the current one`() {
+        // 29.97 locks exactly on 59.94 with no speed change, rather than 1,001x on 60.
+        assertEquals(PlaybackMath.EvenPlan(59.94f, 1f), plan(29.97f, 1f, listOf(60f, 59.94f), current = 60f))
+    }
+
+    @Test
+    fun `23,976 on a 60 Hz-only screen is too far for the free lock, so it is left uneven`() {
+        val plan = plan(23.976f, 1f, listOf(60f), current = 60f, switch = false, maxChange = 0f)
+        assertEquals(false, plan.even)
+        assertEquals(1f, plan.speedFactor)
+    }
+
     @Test
     fun `a plan that reaches an even rate says so`() {
         assertEquals(true, plan(25f, 1f, listOf(60f, 120f), current = 60f).even)
@@ -63,20 +113,34 @@ class EvenPlaybackTest {
     private val still = PictureAdjustment()
 
     @Test
-    fun `out of reach, the picture blends in-betweens at the screen's rate`() {
+    fun `out of reach, every frame stays on screen for its own time`() {
         val uneven = PlaybackMath.EvenPlan(60f, 1f, even = false)
-        assertEquals(
-            PictureAdjustment.Interpolation.HIGH,
-            PlaybackMath.smoothedWhenUneven(still, uneven, reducingJudder = true).interpolation,
-        )
+        assertEquals(PictureAdjustment.Interpolation.EVEN, PlaybackMath.smoothedWhenUneven(still, uneven).interpolation)
     }
 
     @Test
-    fun `an even plan, no judder reduction, or the video's own smooth motion leave the picture as it is`() {
+    fun `an even plan or the video's own smooth motion leave the picture as it is`() {
         val uneven = PlaybackMath.EvenPlan(60f, 1f, even = false)
-        assertEquals(still, PlaybackMath.smoothedWhenUneven(still, PlaybackMath.EvenPlan(60f, 1f), true))
-        assertEquals(still, PlaybackMath.smoothedWhenUneven(still, uneven, reducingJudder = false))
+        assertEquals(still, PlaybackMath.smoothedWhenUneven(still, PlaybackMath.EvenPlan(60f, 1f)))
         val own = still.copy(interpolation = PictureAdjustment.Interpolation.MOTION)
-        assertEquals(own, PlaybackMath.smoothedWhenUneven(own, uneven, reducingJudder = true))
+        assertEquals(own, PlaybackMath.smoothedWhenUneven(own, uneven))
+    }
+}
+
+class StandardFrameRateTest {
+    @Test
+    fun `a rate within a hair of a broadcast rate is that rate exactly`() {
+        assertEquals(30000f / 1001f, PlaybackMath.standardFrameRate(29.97003f), 0f)
+        assertEquals(24000f / 1001f, PlaybackMath.standardFrameRate(23.98f), 0f)
+        assertEquals(25f, PlaybackMath.standardFrameRate(24.99f), 0f)
+        assertEquals(60000f / 1001f, PlaybackMath.standardFrameRate(59.94006f), 0f)
+        assertEquals(30f, PlaybackMath.standardFrameRate(30.01f), 0f)
+    }
+
+    @Test
+    fun `a rate near none of them is kept as it is`() {
+        assertEquals(15f, PlaybackMath.standardFrameRate(15f), 0f)
+        assertEquals(27.5f, PlaybackMath.standardFrameRate(27.5f), 0f)
+        assertEquals(0f, PlaybackMath.standardFrameRate(0f), 0f)
     }
 }

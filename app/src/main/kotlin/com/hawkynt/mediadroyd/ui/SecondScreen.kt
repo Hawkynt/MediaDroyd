@@ -56,6 +56,15 @@ class VideoPresentation(
     lateinit var playerView: PlayerPanel
         private set
 
+    private var released = false
+
+    /** Called when the system takes the presentation down by itself — its display changed or went — not [release]. */
+    var onLost: (() -> Unit)? = null
+
+    init {
+        setOnDismissListener { if (!released) onLost?.invoke() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         playerView = PlayerPanel.inflate(context, controls = false).apply { show(engine) }
@@ -67,6 +76,7 @@ class VideoPresentation(
 
     /** Hands the picture back: the player stops drawing here before the window goes. */
     fun release() {
+        released = true
         if (::playerView.isInitialized) playerView.show(null)
         dismiss()
     }

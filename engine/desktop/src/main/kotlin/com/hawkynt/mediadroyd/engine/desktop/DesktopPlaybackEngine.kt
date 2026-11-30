@@ -69,9 +69,10 @@ class DesktopPlaybackEngine(
     // What was opened last, for the report's files.
     @Volatile private var openedRequest: MediaRequest? = null
     @Volatile private var selectedSound: String? = null
-    @Volatile private var baseMs = 0L
     @Volatile private var pendingSpeed: Float? = null
-    @Volatile private var clockSpeed = 1f
+    // Where the clock started (a position, at that much played) and at what pace: swapped whole, as the reader
+    // thread moves it on while the window's reads it.
+    @Volatile private var clock = Clock(0, 0, 1f)
     @Volatile private var hasSound = false
     @Volatile private var pictureGapMs = 40L
     @Volatile private var pictureBytes = 1
@@ -188,7 +189,7 @@ class DesktopPlaybackEngine(
         cues.clear()
         sink = sinkFactory().also { if (hasSound || soundFiles.isNotEmpty()) it.open(MediaReader.SAMPLE_RATE, 2) }
         sink?.volume = volume
-        baseMs = 0
+        clock = Clock(0, 0, 1f)
         settlingMs = null
         ended = false
         shown = null
@@ -199,11 +200,10 @@ class DesktopPlaybackEngine(
         pictures.clear()
         if (request.startMs > 0) {
             opened.seek(request.startMs)
-            baseMs = request.startMs
+            clock = Clock(request.startMs, 0, 1f)
         }
         wallStartNs = System.nanoTime()
         wallPausedMs = 0
-        clockSpeed = 1f
         // The speed carries over from the video before: the new reader's filter takes it in at once.
         pendingSpeed = speed.takeIf { it != 1f }
         running = true
@@ -247,11 +247,21 @@ class DesktopPlaybackEngine(
                     pulldown.reset()
                 }
                 pendingSpeed?.let { value ->
-                    // The clock starts again from here at the new rate, the sound held back by the filter dropped.
                     pendingSpeed = null
-                    val at = positionMs
-                    tempo.speed = value
-                    if (pendingSeekMs == null) pendingSeekMs = at
+                    if (pendingSeekMs == null && settlingMs == null && Clock.nudge(tempo.speed, value)) {
+                        // A nudge that keeps the picture even (Even frames): the sound goes on through it, the clock
+                        // on from where it stands at the new pace — no seek, nothing shown twice or left out. The
+                        // sound already queued at the old pace moves it by that much times the change: a millisecond.
+                        val played = played()
+                        val at = clock.at(played)
+                        tempo.glide(value)
+                        clock = Clock(at, played, value)
+                    } else {
+                        // The clock starts again from here at the new rate, the sound held back by the filter dropped.
+                        val at = positionMs
+                        tempo.speed = value
+                        if (pendingSeekMs == null) pendingSeekMs = at
+                    }
                 }
                 takeSeek()?.let { target ->
                     // The pictures from before go first, so none of them is taken by the clock at its new time.
@@ -261,7 +271,6 @@ class DesktopPlaybackEngine(
                     shownEarlier = null
                     shownOlder = emptyList()
                     tempo.reset()
-                    clockSpeed = tempo.speed
                     source.seek(target)
                     soundSource?.seek(target)
                     pictureMs = Long.MIN_VALUE
@@ -271,7 +280,7 @@ class DesktopPlaybackEngine(
                     if (selectedText?.startsWith("sidecar:") == false) cues.clear()
                     if (secondText?.startsWith("sidecar:") == false) secondCues.clear()
                     sink?.flush()
-                    baseMs = target
+                    clock = Clock(target, 0, tempo.speed)
                     wallStartNs = System.nanoTime()
                     wallPausedMs = 0
                     ended = false
@@ -531,9 +540,10 @@ class DesktopPlaybackEngine(
      * next; null before the first. [aheadMs]: how far ahead of the clock the moment is seen — half the screen's
      * refresh (RefreshPeriod), as Android's stage shows a picture due within half a refresh at that refresh, so a
      * picture is on the screen as near its time as the refreshes allow rather than up to a whole one late.
+     * [refreshNs]: the screen's refresh, for the share of a frame's time one lasts (Moment.refreshShare).
      */
     @Synchronized
-    fun moment(aheadMs: Long = 0): Moment? {
+    fun moment(aheadMs: Long = 0, refreshNs: Long = 0): Moment? {
         val now = positionMs + soundDelayMs() + aheadMs
         while (true) {
             val next = pictures.peekFirst() ?: break
@@ -555,7 +565,10 @@ class DesktopPlaybackEngine(
         val ahead = pictures.iterator()
         val next = if (ahead.hasNext()) ahead.next() else null
         val after = if (ahead.hasNext()) ahead.next() else null
-        return Moment(current, shownBefore, next, after, Moment.phase(current, next, now), shownEarlier, shownOlder)
+        return Moment(
+            current, shownBefore, next, after, Moment.phase(current, next, now), shownEarlier, shownOlder,
+            Moment.refreshShare(current, next, refreshNs, speed),
+        )
     }
 
     /**
@@ -619,15 +632,30 @@ class DesktopPlaybackEngine(
     override val positionMs: Long
         get() {
             (pendingSeekMs ?: settlingMs)?.let { return it }
-            val played = if (hasSound) {
-                sink?.playedMs() ?: 0
-            } else if (playing) {
-                (System.nanoTime() - wallStartNs) / 1_000_000
-            } else {
-                wallPausedMs
-            }
-            return baseMs + (played * clockSpeed).toLong()
+            return clock.at(played())
         }
+
+    /** How much has played since the clock last started from 0: the sound's, or the wall's where there is none. */
+    private fun played(): Long = if (hasSound) {
+        sink?.playedMs() ?: 0
+    } else if (playing) {
+        (System.nanoTime() - wallStartNs) / 1_000_000
+    } else {
+        wallPausedMs
+    }
+
+    /** The pace the clock runs at now, for the tests. */
+    internal val clockPace: Float get() = clock.speed
+
+    /** The clock: [baseMs] when [playedFromMs] had played, on from there at [speed]. */
+    private class Clock(val baseMs: Long, val playedFromMs: Long, val speed: Float) {
+        fun at(played: Long): Long = baseMs + Math.round((played - playedFromMs) * speed.toDouble())
+
+        companion object {
+            /** Whether going [from] one speed [to] another is a nudge the clock carries on through (≤ 1 %). */
+            fun nudge(from: Float, to: Float): Boolean = from > 0f && kotlin.math.abs(to / from - 1f) <= 0.01f
+        }
+    }
 
     override val durationMs: Long get() = reader?.durationMs ?: 0
 

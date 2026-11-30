@@ -574,7 +574,20 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
     private val denoiseFrame = IntArray(2)
     private var denoiseVectorsCut = false
     private val noiseLevel = TemporalDenoise.NoiseLevel()
-    private val onVsync = android.view.Choreographer.FrameCallback { busy { blend(it) } }
+    private val onVsync = android.view.Choreographer.FrameCallback {
+        blendRefresh.refreshed(it)
+        inBlendRefresh = true
+        try {
+            busy { blend(it) }
+        } finally {
+            inBlendRefresh = false
+        }
+    }
+
+    // The screen's refresh as the blending's own callbacks measure it, for Even's window: the decoder's pictures come
+    // without the pump that measures [refresh].
+    private val blendRefresh = RefreshPeriod()
+    private var inBlendRefresh = false
 
     /**
      * Whether each picture is waited for until the graphics chip has drawn it — for PictureChecker's dry run, so
@@ -2365,6 +2378,7 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
 
     private fun startBlending() {
         if (blending) return
+        if (inBlendRefresh) blendRefresh.askedAgain()
         blending = true
         vsync.postFrameCallback(onVsync)
     }
@@ -2409,7 +2423,13 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         }
         // Blending goes on while a later frame is to come into the mix; it waits only past the newest, whole.
         val waiting = !picture.interpolation.isMotionCompensated && later == 2 && blendPhase >= 1f
-        var weight = if (kept < 2) 1f else picture.interpolation.weight(phase)
+        // Even's window is one refresh: the share of the time between the two frames a refresh lasts.
+        val refreshShare = if (blendTimeline.intervalNs > 0) {
+            blendRefresh.periodNs.toFloat() / blendTimeline.intervalNs
+        } else {
+            0f
+        }
+        var weight = if (kept < 2) 1f else picture.interpolation.weight(phase, refreshShare)
         // Motion along the vectors once they are in for this pair; a cut switches half-way, as FFmpeg's does,
         // and without vectors the earlier frame stays until the later one is due.
         val slot = if (vectorsFor[0] == keptAt[1]) 0 else if (vectorsFor[1] == keptAt[1]) 1 else -1

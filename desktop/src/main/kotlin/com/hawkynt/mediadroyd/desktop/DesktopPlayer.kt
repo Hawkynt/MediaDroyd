@@ -310,6 +310,8 @@ fun DesktopPlayer(
     // The screen's refresh, measured from the frames asked for back to back (the frame loop below), and Even frames
     // over it (Settings): the film run a little faster or slower so every frame stays on screen equally long.
     val refresh = remember { RefreshPeriod() }
+    // How far the screen and the sound's clock really are from what they say (ClockDrift), measured as it plays.
+    val clockDrift = remember { com.hawkynt.mediadroyd.player.ClockDrift() }
     val evenFrames = remember { EvenFrames(store.state.data.settings, refreshMatcher) }
     // The monitor's own mode back once the player closes.
     DisposableEffect(refreshMatcher) { onDispose { refreshMatcher?.restore() } }
@@ -358,9 +360,18 @@ fun DesktopPlayer(
         var staging = false
         // What the stage's own window was last told to show (Presentation.NATIVE).
         var sceneShown: List<Any>? = null
+        var nextLookNs = 0L
         while (true) {
-            refresh.refreshed(withFrameNanos { it })
+            val frameNs = withFrameNanos { it }
+            refresh.refreshed(frameNs)
             val began = System.nanoTime()
+            // The refreshes counted against the whole hertz the measured period rounds to, which stays put within a
+            // mode; and every quarter second where the sound's clock stands.
+            clockDrift.frame(frameNs, Math.round(1e9 / refresh.periodNs).toFloat())
+            if (frameNs >= nextLookNs) {
+                clockDrift.position(began, engine.positionMs, engine.speed, engine.isPlaying)
+                nextLookNs = frameNs + 250_000_000L
+            }
             // Another video opened (its frame cleared): nothing of the last one is drawn again.
             if (pictureWindow == null && frame == null || openedAnew[0]) {
                 staged = null
@@ -399,7 +410,7 @@ fun DesktopPlayer(
                     drawn = AssPicture.EMPTY
                     changed = true
                 }
-            } else engine.moment(aheadMs)?.let { moment ->
+            } else engine.moment(aheadMs, refresh.periodNs)?.let { moment ->
                 // The picture as shown: smoothed where Even frames finds no even rate (EvenFrames).
                 val chosen = evenFrames.shown(state.picture)
                 val fit = state.fit
@@ -687,8 +698,10 @@ fun DesktopPlayer(
         while (true) {
             // Off the window's thread: asking the system for its monitors' modes and switching one take their time.
             val shownOn = screen()
+            val skew = clockDrift.skew
+            val realHz = clockDrift.realHz
             withContext(Dispatchers.IO) {
-                evenFrames.plan(engine.frameRate, state.speed, refresh.periodNs) {
+                evenFrames.plan(engine.frameRate, state.speed, refresh.periodNs, skew, realHz) {
                     refreshMatcher?.let { matcher ->
                         RefreshMatcher.outputAt(matcher.outputs(), shownOn.x, shownOn.y, shownOn.scale)
                     }

@@ -142,6 +142,8 @@ dependencies {
     implementation(project(":core:sources"))
     implementation(project(":core:state"))
     implementation(project(":engine:api"))
+    // Casting to a Chromecast, the Cast protocol spoken by the app itself (README "Screens and TV").
+    implementation(project(":engine:cast"))
     implementation(project(":engine:android"))
     implementation(project(":ui"))
 

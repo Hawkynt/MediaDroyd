@@ -25,17 +25,50 @@ class Tempo : AutoCloseable {
     private val output: AVFrame = avutil.av_frame_alloc()
     private var samplesIn = 0L
 
-    /** How fast the sound plays: 2 twice as fast, 0.5 half. Changing it starts the filter afresh. */
-    var speed: Float = 1f
+    private var tempo = 1f
+
+    /** How fast the sound plays: 2 twice as fast, 0.5 half. Changing it starts the filter afresh (see [glide]). */
+    var speed: Float
+        get() = tempo
         set(value) {
-            if (value == field) return
-            field = value
+            if (value == tempo) return
+            tempo = value
             reset()
         }
 
+    /**
+     * [speed] set to [value] without starting afresh where the running filter can take it as it runs (the same chain
+     * of `atempo`s): nothing it holds back is dropped, so the sound goes on without a gap — for the small, measured
+     * nudges that keep the picture even. Back at 1 the filter keeps running, for what it still holds.
+     */
+    fun glide(value: Float) {
+        if (value == speed) return
+        val g = graph
+        if (g == null || value <= 0f || chain(value).first != chain(speed).first) {
+            speed = value
+            return
+        }
+        val (last, left) = chain(value)
+        val result = avfilter.avfilter_graph_send_command(
+            g, "tempo$last", "tempo", tempoArgument(left).removePrefix("tempo="), null as org.bytedeco.javacpp.BytePointer?, 0, 0,
+        )
+        if (result < 0) speed = value else tempo = value
+    }
+
+    /** How many 0.5 `atempo`s go before the last one, and what the last one takes. */
+    private fun chain(speed: Float): Pair<Int, Double> {
+        var left = speed.toDouble()
+        var n = 0
+        while (left < 0.5) {
+            left /= 0.5
+            n++
+        }
+        return n to left
+    }
+
     /** The sound in [pcm] at [speed]; the filter holds a little back, handed out with later calls. */
     fun process(pcm: ByteArray): ByteArray {
-        if (speed == 1f || pcm.isEmpty()) return pcm
+        if (speed == 1f && graph == null || pcm.isEmpty()) return pcm
         val src = source ?: build()
         val frames = pcm.size / 4
         avutil.av_frame_unref(input)

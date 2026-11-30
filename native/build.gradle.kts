@@ -89,6 +89,10 @@ abstract class SourceRelease : DefaultTask() {
     @get:Input
     abstract val url: Property<String>
 
+    // Further places the same release is published, tried in order where [url] fails: the digest still decides.
+    @get:Input
+    abstract val mirrors: ListProperty<String>
+
     @get:Input
     abstract val sha256: Property<String>
 
@@ -104,7 +108,13 @@ abstract class SourceRelease : DefaultTask() {
     @TaskAction
     fun fetch() {
         val packed = File(temporaryDir, "source.tar.xz")
-        URI(url.get()).toURL().openStream().use { input -> packed.outputStream().use { input.copyTo(it) } }
+        val failures = ArrayList<String>()
+        val fetched = (listOf(url.get()) + mirrors.getOrElse(emptyList())).any { place ->
+            runCatching {
+                URI(place).toURL().openStream().use { input -> packed.outputStream().use { input.copyTo(it) } }
+            }.onFailure { failures += "$place: ${it.message}" }.isSuccess
+        }
+        check(fetched) { "no copy could be fetched: ${failures.joinToString("; ")}" }
         val digest = MessageDigest.getInstance("SHA-256").digest(packed.readBytes())
             .joinToString("") { "%02x".format(it) }
         check(digest == sha256.get()) { "${url.get()} has the digest $digest, not ${sha256.get()}" }
@@ -130,7 +140,7 @@ abstract class SourceRelease : DefaultTask() {
 
 // libass (ISC) and what it draws text with — FreeType (FTL), FriBidi (LGPL-2.1-or-later), HarfBuzz (MIT): their
 // releases' sources, unpacked a folder each into assRoot, the native tree's ASS_SOURCES on every system.
-data class AssSource(val name: String, val url: String, val sha256: String)
+data class AssSource(val name: String, val url: String, val sha256: String, val mirrors: List<String> = emptyList())
 
 val assSources = listOf(
     AssSource(
@@ -140,6 +150,8 @@ val assSources = listOf(
     AssSource(
         "freetype", "https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz",
         "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5",
+        // FreeType's own second home: Savannah is down now and then (502 / 504).
+        listOf("https://downloads.sourceforge.net/project/freetype/freetype2/2.15.0/freetype-2.15.0.tar.xz"),
     ),
     AssSource(
         "fribidi", "https://github.com/fribidi/fribidi/releases/download/v1.0.17/fribidi-1.0.17.tar.xz",
@@ -155,6 +167,7 @@ extra["assRoot"] = assRoot
 val assFetches = assSources.map { source ->
     tasks.register<SourceRelease>("assSource${source.name.replaceFirstChar { it.uppercase() }}") {
         url.set(source.url)
+        mirrors.set(source.mirrors)
         sha256.set(source.sha256)
         outputDir.set(assRoot.map { it.dir(source.name) })
     }

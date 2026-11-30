@@ -300,13 +300,13 @@ object PlaybackMath {
     data class EvenPlan(val refreshHz: Float, val speedFactor: Float, val even: Boolean = true)
 
     /**
-     * [picture] as shown under [plan]: with judder reduction on ([reducingJudder]) and no even rate within reach,
-     * the screen's every refresh gets an in-between blended by the time between the two frames (Smooth motion's
-     * High), so motion runs evenly at the speed as chosen — unless the video has smooth motion of its own.
+     * [picture] as shown under [plan]: with no even rate within reach — whether judder reduction is on or not — every
+     * frame on screen for its own time ([PictureAdjustment.Interpolation.EVEN]), so the screen's refreshes do not
+     * alternate between two and three per frame (3:2 judder); unless the video has smooth motion of its own.
      */
-    fun smoothedWhenUneven(picture: PictureAdjustment, plan: EvenPlan, reducingJudder: Boolean): PictureAdjustment =
-        if (reducingJudder && !plan.even && picture.interpolation == PictureAdjustment.Interpolation.OFF) {
-            picture.copy(interpolation = PictureAdjustment.Interpolation.HIGH)
+    fun smoothedWhenUneven(picture: PictureAdjustment, plan: EvenPlan): PictureAdjustment =
+        if (!plan.even && picture.interpolation == PictureAdjustment.Interpolation.OFF) {
+            picture.copy(interpolation = PictureAdjustment.Interpolation.EVEN)
         } else {
             picture
         }
@@ -316,8 +316,8 @@ object PlaybackMath {
      * that matters is the two together. A display mode among [modes] that is a whole multiple of it is chosen —
      * [current] first, as switching blanks the screen a moment, then the lowest — when [canSwitch]; otherwise the
      * mode, [current] alone without switching, whose even rate is nearest within [maxChange] in [direction], with
-     * the speed factor that reaches it (see [judderSpeed]). Nothing within reach: [current] and the speed as it is,
-     * not [EvenPlan.even] (see [smoothedWhenUneven]).
+     * the speed factor that reaches it (see [judderSpeed]). Nothing within reach — or the frame rate or refresh not
+     * known —: [current] and the speed as it is, not [EvenPlan.even] (see [smoothedWhenUneven]).
      */
     fun evenPlayback(
         frameRate: Float,
@@ -329,9 +329,22 @@ object PlaybackMath {
         direction: JudderDirection,
     ): EvenPlan {
         val rate = frameRate * speed
-        if (rate <= 0f || current <= 0f) return EvenPlan(current, 1f)
+        // Not known how fast the frames come, or how fast the screen shows them: each frame shown for its own time.
+        if (rate <= 0f || current <= 0f) return EvenPlan(current, 1f, even = false)
         val candidates = if (canSwitch) listOf(current) + modes.filter { it != current }.sorted() else listOf(current)
-        candidates.firstOrNull { matchingRefreshRate(rate, listOf(it)) != null }?.let { return EvenPlan(it, 1f) }
+        // An exact whole-multiple mode, the current one preferred (switching blanks the screen): the speed as it is, but
+        // for the last hair of it — left alone, even that slips a refresh every few minutes.
+        candidates.firstNotNullOfOrNull { c ->
+            lockFactor(rate, c)?.takeIf { kotlin.math.abs(it - 1f) <= EXACT }?.let { c to it }
+        }
+            ?.let { (c, f) -> return EvenPlan(c, if (kotlin.math.abs(f - 1f) <= FLOAT_NOISE) 1f else f) }
+        // An imperceptible nudge (≤ [FREE_LOCK]) that locks the rate exactly to a mode: always applied, so 29.97 on a
+        // 60 Hz-only screen plays as 30 and never drifts (every n:m cadence covered), whatever the household's limit.
+        val free = candidates.mapNotNull { c -> lockFactor(rate, c)?.let { f -> c to f } }
+            .filter { kotlin.math.abs(it.second - 1f) <= FREE_LOCK }
+        (free.firstOrNull { it.first == current } ?: free.minByOrNull { kotlin.math.abs(it.second - 1f) })
+            ?.let { return EvenPlan(it.first, it.second) }
+        // A larger change the household allows ([maxChange], [direction]): the mode needing the least.
         val reachable = candidates
             .map { it to judderSpeed(rate, it, maxChange, direction) }
             .filter { it.second != 1f }
@@ -340,9 +353,48 @@ object PlaybackMath {
         return EvenPlan(best.first, best.second)
     }
 
+    /**
+     * [raw] as the broadcast rate it is within [STANDARD_NEAR] of — 29.97003 (a 33 366 700 ns frame) is NTSC's
+     * 30000/1001 exactly — so a rate read from a container's rounded frame length or averaged from its samples locks
+     * to the screen exactly instead of drifting; any other rate as it is.
+     */
+    fun standardFrameRate(raw: Float): Float {
+        if (raw <= 0f) return raw
+        val nearest = STANDARD_RATES.minBy { kotlin.math.abs(it / raw - 1f) }
+        return if (kotlin.math.abs(nearest / raw - 1f) <= STANDARD_NEAR) nearest else raw
+    }
+
+    private val STANDARD_RATES = listOf(24000f / 1001f, 24f, 25f, 30000f / 1001f, 30f, 48000f / 1001f, 48f, 50f,
+        60000f / 1001f, 60f, 100f, 120000f / 1001f, 120f)
+
+    /** How near a rate has to be to a broadcast rate to count as it: 0.5 %, far wider than a frame length's rounding. */
+    private const val STANDARD_NEAR = 0.005f
+
+    /**
+     * The speed factor to play [rate] at so it lands exactly on the nearest even divisor of [refreshHz] (that refresh
+     * over a whole number, down to [MIN_EVEN_RATE]) — 1 where it already does; null where the screen offers none.
+     */
+    private fun lockFactor(rate: Float, refreshHz: Float): Float? {
+        val divisors = (1..12).map { refreshHz / it }.filter { it >= MIN_EVEN_RATE }
+        val nearest = divisors.minByOrNull { kotlin.math.abs(it / rate - 1f) } ?: return null
+        return nearest / rate
+    }
+
     private const val MIN_EVEN_RATE = 10f
     private const val FITS = 0.001f
     private const val TIE = 1e-4f
+
+    /** A speed change this small or less is a true integer lock — no other mode worth switching to for it. */
+    private const val EXACT = 1e-4f
+
+    /**
+     * A factor this near 1 is left at 1: rounding (a mode listed as 23.976 for 24000/1001), not drift — a refresh
+     * would slip less than once an hour.
+     */
+    private const val FLOAT_NOISE = 1e-5f
+
+    /** The largest speed nudge applied by itself to lock a near-even rate exactly (1 %, below hearing/seeing it). */
+    private const val FREE_LOCK = 0.01f
 
     /**
      * The display refresh rate to play a [frameRate] film at: the lowest of [available] that is a whole

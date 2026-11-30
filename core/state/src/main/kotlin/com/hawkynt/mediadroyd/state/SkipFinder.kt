@@ -79,10 +79,13 @@ class SkipFinder(
 
     /**
      * Around [index] of the [queue] (video locations in playing order), the steps still to take, in order: the video
-     * itself with its next (else its previous) — its intro, then its credits — then the next one with the one after it
-     * (else the video itself) the same way, so binge-watching starts the next episode with its intro known. Where
-     * [alone] — movies, which share no intro nor closing music with a neighbour (#555) — only the credits of the video
-     * and of the next, each from its own closing ([Step.a] and [Step.b] the same).
+     * itself — its intro, then its credits — then the next one the same way, so binge-watching starts the next episode
+     * with its intro known. Credits are looked at with the next video (else the previous); an intro with the next one
+     * first, and — while none is found — with the one before, then the one after that, up to [INTRO_PARTNERS]
+     * neighbours, so a premiere without titles or a neighbour whose titles lie past its opening does not leave an
+     * episode without its intro. Take one step at a time and ask again: each find decides the next. Where [alone] —
+     * movies, which share no intro nor closing music with a neighbour (#555) — only the credits of the video and of the
+     * next, each from its own closing ([Step.a] and [Step.b] the same).
      */
     fun steps(queue: List<String>, index: Int, alone: Boolean = false): List<Step> {
         if (alone) {
@@ -92,10 +95,32 @@ class SkipFinder(
         }
         if (queue.size < 2 || index !in queue.indices) return emptyList()
         fun partner(i: Int) = if (i + 1 < queue.size) i + 1 else i - 1
-        val pairs = listOf(index, index + 1).filter { it < queue.size }.map { queue[it] to queue[partner(it)] }
-        return pairs.flatMap { (a, b) -> listOf(Step(Part.INTRO, a, b), Step(Part.CREDITS, a, b)) }
-            .filter { step -> step.a != step.b && listOf(step.a, step.b).any { !looked(it, step.part) } }
-            .distinct()
+        return listOf(index, index + 1).filter { it < queue.size }.flatMap { i ->
+            // Its intro known, it still tells its partner's, whose opening is not looked at yet.
+            val intro = introPartner(queue, i) ?: queue[partner(i)].takeIf { !looked(it, Part.INTRO) }
+            listOfNotNull(
+                intro?.let { Step(Part.INTRO, queue[i], it) },
+                Step(Part.CREDITS, queue[i], queue[partner(i)]),
+            )
+        }.filter { step ->
+            step.a != step.b && (step.part == Part.INTRO || listOf(step.a, step.b).any { !looked(it, step.part) })
+        }.distinct()
+    }
+
+    /**
+     * The neighbour to compare [index]'s opening with next: none where its intro was found by this finder, or it was
+     * compared with [INTRO_PARTNERS] neighbours (or all there are) in vain.
+     */
+    private fun introPartner(queue: List<String>, index: Int): String? {
+        val location = queue[index]
+        val kept = store.foundSkipFor(location)?.takeIf { store.hasLookedForSkips(location) }
+        if (kept?.intro != null) return null
+        val tried = kept?.introTried.orEmpty()
+        if (tried.size >= INTRO_PARTNERS) return null
+        return listOf(index + 1, index - 1, index + 2, index - 2).mapNotNull { queue.getOrNull(it) }
+            .firstOrNull { it != location && it !in tried }
+            // Looked at by this finder before it kept whom with (one neighbour): settled as it was.
+            ?.takeIf { kept == null || tried.isNotEmpty() }
     }
 
     private fun looked(location: String, part: Part) = when (part) {
@@ -241,19 +266,35 @@ class SkipFinder(
         frames[location to true]?.takeIf { it.hasText }?.let { frames[location to true] = it.withoutText() }
     }
 
-    /** Keeps what [step] found ([find]), for each video whose part was not looked at before. */
+    /**
+     * Keeps what [step] found ([find]): the credits of each video not looked at before; the intro of each video whose
+     * intro was not found yet — a find replaces an earlier none, never the other way round —, noting the neighbour it
+     * was compared with.
+     */
     fun keep(step: Step, found: Map<String, Found>) {
         for ((location, what) in found) {
-            if (looked(location, step.part)) continue
             val before = store.foundSkipFor(location) ?: FoundSkip()
-            store.saveFoundSkip(
-                location,
-                when (step.part) {
-                    Part.INTRO -> before.copy(
+            if (step.part == Part.INTRO) {
+                val current = store.hasLookedForSkips(location)
+                if (current && before.intro != null) continue
+                val other = if (location == step.a) step.b else step.a
+                val tried = (if (current) before.introTried else emptyList()) + other
+                store.saveFoundSkip(
+                    location,
+                    before.copy(
                         introStartMs = what.intro?.startMs,
                         introEndMs = what.intro?.endMs,
                         introVersion = FoundSkip.INTRO_VERSION,
-                    )
+                        introTried = if (what.intro != null) emptyList() else tried.distinct(),
+                    ),
+                )
+                continue
+            }
+            if (looked(location, step.part)) continue
+            store.saveFoundSkip(
+                location,
+                when (step.part) {
+                    Part.INTRO -> before
                     Part.CREDITS -> before.copy(
                         creditsStartMs = what.credits.getOrNull(0)?.startMs,
                         creditsEndMs = what.credits.getOrNull(0)?.endMs,
@@ -270,7 +311,12 @@ class SkipFinder(
 
     /** Every step around [index] of the [queue] found and kept, one after the other, on this thread. */
     fun around(queue: List<String>, index: Int) {
-        for (step in steps(queue, index)) find(step)?.let { keep(step, it) }
+        val taken = HashSet<Step>()
+        while (true) {
+            val step = steps(queue, index).firstOrNull { it !in taken } ?: break
+            taken += step
+            find(step)?.let { keep(step, it) }
+        }
     }
 
     private fun TimeRange.shift(byMs: Long) = TimeRange(startMs + byMs, endMs + byMs)
@@ -278,6 +324,9 @@ class SkipFinder(
     private companion object {
         // Prints kept: the four the steps around one episode use, and the next pair's.
         const val CACHED = 6
+
+        // How many neighbours an opening is compared with before its episode counts as having no intro.
+        const val INTRO_PARTNERS = 3
 
         // Frames kept: the two openings or closings of one step and the next one's.
         const val CACHED_FRAMES = 4
