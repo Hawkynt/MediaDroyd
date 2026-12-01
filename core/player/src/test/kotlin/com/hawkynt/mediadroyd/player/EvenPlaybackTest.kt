@@ -12,7 +12,10 @@ class EvenPlaybackTest {
         current: Float,
         switch: Boolean = true,
         maxChange: Float = 0.05f,
-    ) = PlaybackMath.evenPlayback(frameRate, speed, modes, current, switch, maxChange, JudderDirection.NEAREST)
+        transportLimitHz: Float? = null,
+    ) = PlaybackMath.evenPlayback(
+        frameRate, speed, modes, current, switch, maxChange, JudderDirection.NEAREST, transportLimitHz,
+    )
 
     @Test
     fun `a film whose frame rate is not known is shown frame by frame for its own time, never left to judder`() {
@@ -64,6 +67,27 @@ class EvenPlaybackTest {
         val plan = plan(23.976f, 1.75f, listOf(60f), current = 60f)
         assertEquals(false, plan.even)
         assertEquals(1f, plan.speedFactor)
+    }
+
+    @Test
+    fun `a 60 Hz virtual screen carried by a 29,97 fps stream cannot lock to 60`() {
+        val transportHz = 30_000f / 1001
+        val plan = plan(60f, 1f, listOf(60f), current = 60f, transportLimitHz = transportHz)
+        assertEquals(PlaybackMath.EvenPlan(transportHz, 1f, even = false), plan)
+    }
+
+    @Test
+    fun `the stream cadence can lock without speeding up a near 30 fps picture to 30`() {
+        val transportHz = 30_000f / 1001
+        val plan = plan(24_000f / 1001, 1.25f, listOf(60f), current = 60f, transportLimitHz = transportHz)
+        assertEquals(PlaybackMath.EvenPlan(transportHz, 1f), plan)
+    }
+
+    @Test
+    fun `a 29,97 fps stream keeps the chosen 1,75x speed when it cannot lock within the limit`() {
+        val transportHz = 30_000f / 1001
+        val plan = plan(24f, 1.75f, listOf(60f), current = 60f, maxChange = 0.25f, transportLimitHz = transportHz)
+        assertEquals(PlaybackMath.EvenPlan(transportHz, 1f, even = false), plan)
     }
 
     // An imperceptible speed nudge (≤ 1 %) that locks the film exactly to the screen is applied by itself, even with

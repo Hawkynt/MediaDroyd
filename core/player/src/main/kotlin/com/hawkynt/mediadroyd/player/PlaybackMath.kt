@@ -318,6 +318,7 @@ object PlaybackMath {
      * mode, [current] alone without switching, whose even rate is nearest within [maxChange] in [direction], with
      * the speed factor that reaches it (see [judderSpeed]). Nothing within reach — or the frame rate or refresh not
      * known —: [current] and the speed as it is, not [EvenPlan.even] (see [smoothedWhenUneven]).
+     * Where a wireless stream has a known [transportLimitHz], its cadence limits the fixed output mode.
      */
     fun evenPlayback(
         frameRate: Float,
@@ -327,11 +328,17 @@ object PlaybackMath {
         canSwitch: Boolean,
         maxChange: Float,
         direction: JudderDirection,
+        transportLimitHz: Float? = null,
     ): EvenPlan {
         val rate = frameRate * speed
+        val outputHz = transportLimitHz?.let { minOf(it, current) } ?: current
         // Not known how fast the frames come, or how fast the screen shows them: each frame shown for its own time.
-        if (rate <= 0f || current <= 0f) return EvenPlan(current, 1f, even = false)
-        val candidates = if (canSwitch) listOf(current) + modes.filter { it != current }.sorted() else listOf(current)
+        if (rate <= 0f || outputHz <= 0f) return EvenPlan(outputHz, 1f, even = false)
+        val candidates = if (canSwitch && transportLimitHz == null) {
+            listOf(outputHz) + modes.filter { it != outputHz }.sorted()
+        } else {
+            listOf(outputHz)
+        }
         // An exact whole-multiple mode, the current one preferred (switching blanks the screen): the speed as it is, but
         // for the last hair of it — left alone, even that slips a refresh every few minutes.
         candidates.firstNotNullOfOrNull { c ->
@@ -342,14 +349,14 @@ object PlaybackMath {
         // 60 Hz-only screen plays as 30 and never drifts (every n:m cadence covered), whatever the household's limit.
         val free = candidates.mapNotNull { c -> lockFactor(rate, c)?.let { f -> c to f } }
             .filter { kotlin.math.abs(it.second - 1f) <= FREE_LOCK }
-        (free.firstOrNull { it.first == current } ?: free.minByOrNull { kotlin.math.abs(it.second - 1f) })
+        (free.firstOrNull { it.first == outputHz } ?: free.minByOrNull { kotlin.math.abs(it.second - 1f) })
             ?.let { return EvenPlan(it.first, it.second) }
         // A larger change the household allows ([maxChange], [direction]): the mode needing the least.
         val reachable = candidates
             .map { it to judderSpeed(rate, it, maxChange, direction) }
             .filter { it.second != 1f }
         val best = reachable.minByOrNull { kotlin.math.abs(it.second - 1f) }
-            ?: return EvenPlan(current, 1f, even = false)
+            ?: return EvenPlan(outputHz, 1f, even = false)
         return EvenPlan(best.first, best.second)
     }
 
