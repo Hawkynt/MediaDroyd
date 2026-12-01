@@ -53,6 +53,7 @@ class FakeChromecast(
 
     // Nothing loaded yet: a receiver then reports no media session at all.
     @Volatile var loaded = false
+    @Volatile var ignoreLoads = false
     @Volatile private var baseS = 0.0
     @Volatile private var baseNanos = 0L
     @Volatile private var lastTo = "sender"
@@ -94,7 +95,7 @@ class FakeChromecast(
                     launched = true
                     receiverStatus(m.source, id)
                 }
-                "LOAD" -> load(m.source, id, json)
+                "LOAD" -> if (!ignoreLoads) load(m.source, id, json)
                 "PAUSE" -> {
                     turn("PAUSED")
                     mediaStatus(m.source, id)

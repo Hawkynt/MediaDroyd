@@ -272,6 +272,7 @@ fun PhonePlayer(
     // The engine the screens hold: the phone's own, or a Chromecast's once the video is cast (README "Screens and TV").
     val handover = remember { com.hawkynt.mediadroyd.engine.HandoverEngine(engine) }
     val castDevices = remember { com.hawkynt.mediadroyd.player.CastDevices(context) }
+    var castingTo by remember { mutableStateOf<com.hawkynt.mediadroyd.player.CastDevices.Device?>(null) }
     val casting = remember {
         com.hawkynt.mediadroyd.player.PhoneCasting(
             context,
@@ -279,10 +280,20 @@ fun PhonePlayer(
             engine,
             files = { com.hawkynt.mediadroyd.data.SourceAccess.resolve(context, it) },
             describe = { path -> queue.firstOrNull { it.videoPath == path }?.title },
+            onFailure = { code ->
+                castingTo = null
+                android.util.Log.w("MediaDroydCast", code)
+                val reason = when (code) {
+                    "cast:load" -> "The Chromecast couldn't play this file."
+                    "cast:unreachable" -> "Couldn't connect to the Chromecast."
+                    "cast:unreadable" -> "Couldn't open this file for the Chromecast."
+                    "cast:timeout" -> "The Chromecast didn't start playback."
+                    else -> "The Chromecast connection ended."
+                }
+                android.widget.Toast.makeText(context, reason, android.widget.Toast.LENGTH_LONG).show()
+            },
         )
     }
-    // The Chromecast playing, or null; and whether the list of them is open.
-    var castingTo by remember { mutableStateOf<com.hawkynt.mediadroyd.player.CastDevices.Device?>(null) }
     var choosingCast by remember { mutableStateOf(false) }
     val castList by castDevices.devices.collectAsState()
     DisposableEffect(castDevices) {

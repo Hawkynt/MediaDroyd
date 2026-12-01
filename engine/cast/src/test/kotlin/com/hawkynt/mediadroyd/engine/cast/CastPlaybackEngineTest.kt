@@ -31,7 +31,11 @@ class CastPlaybackEngineTest {
     private val vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHallo\n".toByteArray()
     private val events = java.util.concurrent.CopyOnWriteArrayList<String>()
 
-    private val engine = CastPlaybackEngine(
+    private var loadTimeoutMs = 15_000L
+
+    private val engine by lazy(::createEngine)
+
+    private fun createEngine() = CastPlaybackEngine(
         connect = { CastSession(fake.link, clock, heartbeatMs = 20).also { it.connect() } },
         server = server,
         video = { path ->
@@ -41,6 +45,7 @@ class CastPlaybackEngineTest {
         },
         subtitle = { CastServer.Source(vtt.size.toLong(), "text/vtt") { ByteArrayInputStream(vtt) } },
         describe = { "Episode 4" },
+        loadTimeoutMs = loadTimeoutMs,
     ).also {
         it.addListener(object : PlaybackEngine.Listener {
             override fun onPlayingChanged(playing: Boolean) { events += "playing $playing" }
@@ -168,6 +173,18 @@ class CastPlaybackEngineTest {
         waitFor("the error") { events.any { it.startsWith("error") } }
         assertFalse(engine.isPlaying)
         assertEquals(PlaybackState.IDLE, engine.state)
+    }
+
+    @Test
+    fun `a receiver that stays silent after load cannot leave playback buffering forever`() {
+        loadTimeoutMs = 250
+        fake.ignoreLoads = true
+        engine.open(episode)
+        fake.next("LOAD")
+        waitFor("the load timeout") { "error cast:timeout" in events }
+        assertEquals(PlaybackState.IDLE, engine.state)
+        assertEquals(episode.startMs, engine.positionMs)
+        assertTrue(engine.playRequested)
     }
 
     @Test
