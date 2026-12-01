@@ -8,6 +8,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.URI
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 
@@ -15,15 +16,14 @@ import java.util.concurrent.ConcurrentHashMap
  * The little web server a Chromecast fetches what it plays from: each video (and each subtitle file) [serve]d under
  * a path nobody can guess, as it is — no re-encoding —, a byte range at a time as the receiver's player seeks
  * (HTTP/1.1 Range, RFC 9110 §14), open to that player's requests from another origin (CORS). Listens on [port] (any
- * free one where 0) on every interface; the addresses it hands out name [host], the address the Chromecast reaches
- * the phone by on the home network.
+ * free one where 0) on [host], the address the Chromecast reaches the sender by on the home network.
  */
-class CastServer(private val host: String, port: Int = 0) : AutoCloseable {
+class CastServer(private val host: InetAddress, port: Int = 0) : AutoCloseable {
 
     /** Something to serve: its [length] in bytes, its MIME [contentType], and how to read it from an offset on. */
     class Source(val length: Long, val contentType: String, val open: (from: Long) -> InputStream)
 
-    private val socket = ServerSocket(port, 16, InetAddress.getByName("0.0.0.0"))
+    private val socket = ServerSocket(port, 16, host)
     private val served = ConcurrentHashMap<String, Source>()
     private val random = SecureRandom()
 
@@ -43,7 +43,7 @@ class CastServer(private val host: String, port: Int = 0) : AutoCloseable {
     fun serve(source: Source): String {
         val token = ByteArray(12).also(random::nextBytes).joinToString("") { "%02x".format(it) }
         served[token] = source
-        return "http://$host:$port/v/$token"
+        return URI("http", null, host.hostAddress.substringBefore('%'), port, "/v/$token", null, null).toASCIIString()
     }
 
     /** No longer offers what is at [url]. */

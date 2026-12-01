@@ -20,13 +20,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.net.InetAddress
 import java.net.URL
 
 class CastPlaybackEngineTest {
     @Volatile private var now = 0L
     private val clock = { now }
-    private val fake = FakeChromecast(clock = clock, durationS = 120.0)
-    private val server = CastServer("127.0.0.1")
+    private val localAddress = InetAddress.getByName("127.0.0.2")
+    private val fake = FakeChromecast(clock = clock, durationS = 120.0, localAddress = localAddress)
     private val video = ByteArray(4096) { it.toByte() }
     private val vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHallo\n".toByteArray()
     private val events = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -37,7 +38,6 @@ class CastPlaybackEngineTest {
 
     private fun createEngine() = CastPlaybackEngine(
         connect = { CastSession(fake.link, clock, heartbeatMs = 20).also { it.connect() } },
-        server = server,
         video = { path ->
             if (path.startsWith("/missing")) null else CastServer.Source(video.size.toLong(), "video/mp4") {
                 ByteArrayInputStream(video, it.toInt(), video.size - it.toInt())
@@ -65,7 +65,6 @@ class CastPlaybackEngineTest {
     @After
     fun stop() {
         engine.close()
-        server.close()
         fake.close()
     }
 
@@ -95,9 +94,13 @@ class CastPlaybackEngineTest {
         assertEquals(1.25, load["playbackRate"]!!.jsonPrimitive.double, 1e-6)
         val media = load["media"]!!.jsonObject
         // The file itself, fetched from the phone's server.
-        assertTrue(URL(media["contentId"]!!.jsonPrimitive.content).readBytes().contentEquals(video))
+        val videoUrl = URL(media["contentId"]!!.jsonPrimitive.content)
+        assertEquals(localAddress.hostAddress, videoUrl.host)
+        assertTrue(videoUrl.readBytes().contentEquals(video))
         val track = media["tracks"]!!.jsonArray.single().jsonObject
-        assertEquals(String(vtt), URL(track["trackContentId"]!!.jsonPrimitive.content).readText())
+        val subtitleUrl = URL(track["trackContentId"]!!.jsonPrimitive.content)
+        assertEquals(localAddress.hostAddress, subtitleUrl.host)
+        assertEquals(String(vtt), subtitleUrl.readText())
         assertEquals("Episode 4", media["metadata"]!!.jsonObject["title"]!!.jsonPrimitive.content)
         waitFor("playing") { engine.isPlaying && engine.state == PlaybackState.READY }
         assertEquals(91_000L, engine.positionMs)
