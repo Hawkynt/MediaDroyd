@@ -96,9 +96,11 @@ class AndroidSettingsPlatform(private val context: Context, private val store: S
     @Composable
     override fun screens(): List<SetupScreen> {
         val external = rememberExternalDisplay()
+        val cast = rememberExternalDisplay(casting = true)
         return listOfNotNull(
             SetupScreen(BUILT_IN_SCREEN, "This device's screen"),
             external?.let { SetupScreen(screenKey(it), it.name) },
+            cast?.let { SetupScreen(screenKey(it), it.name) },
         )
     }
 
@@ -115,11 +117,13 @@ class AndroidSettingsPlatform(private val context: Context, private val store: S
         keep: (ScreenSetup) -> Unit,
         onClose: () -> Unit,
     ) {
-        val external = rememberExternalDisplay()?.takeIf { screenKey(it) == key }
-        if (key == BUILT_IN_SCREEN || external == null) {
+        val external = rememberExternalDisplay()
+        val cast = rememberExternalDisplay(casting = true)
+        val target = listOfNotNull(external, cast).firstOrNull { screenKey(it) == key }
+        if (key == BUILT_IN_SCREEN || target == null) {
             TestPatternScreen(picture, setup, keystone = keep, onClose = onClose)
         } else {
-            KeystoneOnProjector(external, picture, setup, keep, onClose)
+            KeystoneOnProjector(target, picture, setup, keep, onClose)
         }
     }
 }

@@ -113,6 +113,10 @@ class AndroidPlaybackEngine(
     /** The bundled FFmpeg's video renderer, which hands its pictures to the filters' stage as YUV planes. */
     val ffmpegVideoRenderer = arrayOfNulls<androidx.media3.exoplayer.Renderer>(1)
 
+    /** Receives the sound on the playback thread while the picture is streamed to a Cast receiver. */
+    @Volatile
+    var castAudio: ((CastPcm) -> Unit)? = null
+
     val exo: ExoPlayer =
         ExoPlayer.Builder(context)
             // Two minutes ahead where memory allows, and a longer start after a stall: a 4K file over
@@ -239,6 +243,7 @@ class AndroidPlaybackEngine(
                         DefaultAudioSink.Builder(context)
                             .setEnableFloatOutput(enableFloatOutput)
                             .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                            .setAudioOutputProvider(CastAudioOutput(context) { castAudio })
                             .setAudioProcessorChain(
                                 DefaultAudioSink.DefaultAudioProcessorChain(
                                     LoudnessAudioProcessor(
@@ -654,10 +659,17 @@ class AndroidPlaybackEngine(
         get() = exo.playbackParameters.speed
         set(value) = exo.setPlaybackSpeed(value)
 
-    override var volume: Float
-        get() = exo.volume
+    /** Keeps the local audio clock running while the encoded sound goes to the receiver. */
+    var castMuted = false
         set(value) {
-            exo.volume = value
+            field = value
+            exo.volume = if (value) 0f else volume
+        }
+
+    override var volume: Float = 1f
+        set(value) {
+            field = value
+            if (!castMuted) exo.volume = value
         }
 
     override val tracks: List<Track> get() = marked(tracksOf(exo.currentTracks))

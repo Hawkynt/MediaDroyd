@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import com.hawkynt.mediadroyd.cast.CastPictureProfile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.ArrayDeque
@@ -16,7 +17,10 @@ import java.util.ArrayDeque
 class CastDevices(context: Context) {
 
     /** A Chromecast: its [id] (the TXT record's `id`, else its service name), [name] and where it listens. */
-    data class Device(val id: String, val name: String, val host: String, val port: Int)
+    data class Device(val id: String, val name: String, val host: String, val port: Int, val model: String? = null) {
+        /** The rendered video profile for this receiver. */
+        val pictureProfile: CastPictureProfile get() = CastPictureProfile.forModel(model)
+    }
 
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -88,6 +92,7 @@ class CastDevices(context: Context) {
                             name = text("fn") ?: serviceInfo.serviceName,
                             host = host,
                             port = serviceInfo.port,
+                            model = text("md"),
                         )
                         found.value = (found.value.filter { it.id != device.id } + device).sortedBy { it.name }
                     }

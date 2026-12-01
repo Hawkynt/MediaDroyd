@@ -1,0 +1,335 @@
+package com.hawkynt.mediadroyd.player
+
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.hardware.display.VirtualDisplayConfig
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.os.Build
+import android.view.Display
+import android.view.Surface
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioMixingUtil
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
+import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.util.UnstableApi
+import com.hawkynt.mediadroyd.cast.CastPictureProfile
+import com.hawkynt.mediadroyd.cast.CastTransportStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.ArrayDeque
+import java.util.concurrent.ArrayBlockingQueue
+import kotlin.math.abs
+
+/** Encodes an app-owned display and the player's processed PCM on one clock for rendered Cast. */
+@OptIn(UnstableApi::class)
+internal class CastPictureEncoder private constructor(
+    private val videoCodec: MediaCodec,
+    private val surface: Surface,
+    private val virtual: VirtualDisplay,
+    private val fps: Int,
+    private val segment: (bytes: ByteArray, durationUs: Long, startUs: Long) -> Unit,
+    private val failure: (Exception) -> Unit,
+) : AutoCloseable {
+
+    private class Sample(val timeUs: Long, val bytes: ByteArray, val key: Boolean = false)
+
+    private val pcm = ArrayBlockingQueue<CastPcm>(48)
+    private val sound = CastPcmTimeline()
+    private val video = ArrayDeque<Sample>()
+    private val audio = ArrayDeque<Sample>()
+    private var muxer = CastTransportStream(AUDIO_HZ, 2)
+    private var videoConfig = ByteArray(0)
+    private var videoClockOffset: Long? = null
+    private var firstVideoUs = -1L
+    private var audioFrames = 0L
+    @Volatile private var cutAtUs = 0L
+    private var appliedCutUs = 0L
+    @Volatile private var closed = false
+
+    val display: Display get() = virtual.display
+
+    init {
+        Thread(::encode, "cast-picture-encoder").apply { isDaemon = true; start() }
+    }
+
+    fun audio(pcm: CastPcm) {
+        if (!closed && !this.pcm.offer(pcm)) {
+            this.pcm.poll()
+            this.pcm.offer(pcm)
+        }
+    }
+
+    /** Starts a new stream at the next key frame after a seek or a pause. */
+    fun cut(atUs: Long) {
+        cutAtUs = atUs
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        virtual.release()
+    }
+
+    private fun encode() {
+        var aac: MediaCodec? = null
+        try {
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, AUDIO_HZ, 2).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
+            }
+            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).also { aac = it }
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            while (!closed) {
+                val cut = cutAtUs
+                if (cut != appliedCutUs) {
+                    appliedCutUs = cut
+                    video.clear()
+                    audio.clear()
+                    firstVideoUs = -1L
+                    audioFrames = 0L
+                    muxer = CastTransportStream(AUDIO_HZ, 2)
+                    videoCodec.setParameters(android.os.Bundle().apply {
+                        putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                    })
+                }
+                drain(videoCodec, 7_000L, ::videoFormat, ::videoSample)
+                repeat(12) { pcm.poll()?.let(sound::add) }
+                feedAudio(encoder)
+                drain(encoder, 0, {}, { if (firstVideoUs >= 0 && it.timeUs >= firstVideoUs) audio += it })
+                publish()
+            }
+        } catch (problem: Exception) {
+            if (!closed) failure(problem)
+        } finally {
+            if (aac != null) release(aac)
+            release(videoCodec)
+            surface.release()
+        }
+    }
+
+    private fun videoFormat(format: MediaFormat) {
+        videoConfig = listOf("csd-0", "csd-1").mapNotNull { format.getByteBuffer(it)?.let(::copy) }
+            .fold(ByteArray(0)) { combined, bytes -> combined + bytes }
+    }
+
+    private fun videoSample(sample: Sample) {
+        val offset = videoClockOffset ?: run {
+            val now = System.nanoTime() / 1000L
+            (if (abs(sample.timeUs - now) > 10_000_000L) now - sample.timeUs else 0L)
+                .also { videoClockOffset = it }
+        }
+        val time = sample.timeUs + offset
+        if (time < appliedCutUs) return
+        if (firstVideoUs < 0) {
+            if (!sample.key) return
+            firstVideoUs = time
+        }
+        if (video.peekLast()?.timeUs?.let { time <= it } == true) return
+        video += Sample(time, if (sample.key) videoConfig + sample.bytes else sample.bytes, sample.key)
+        check(video.size <= fps * 12) { "rendered video could not be segmented" }
+    }
+
+    private fun feedAudio(encoder: MediaCodec) {
+        val latestVideo = video.peekLast()?.timeUs ?: return
+        while (true) {
+            val timeUs = firstVideoUs + audioFrames * 1_000_000L / AUDIO_HZ
+            val endUs = firstVideoUs + (audioFrames + AAC_FRAMES) * 1_000_000L / AUDIO_HZ
+            if (endUs > latestVideo) return
+            val index = encoder.dequeueInputBuffer(0)
+            if (index < 0) return
+            val input = checkNotNull(encoder.getInputBuffer(index))
+            input.clear()
+            input.put(sound.read(timeUs, AAC_FRAMES))
+            encoder.queueInputBuffer(index, 0, input.position(), timeUs, 0)
+            audioFrames += AAC_FRAMES
+        }
+    }
+
+    private fun publish() {
+        val first = video.peekFirst() ?: return
+        val next = video.firstOrNull { it.key && it.timeUs > first.timeUs } ?: return
+        if ((audio.peekLast()?.timeUs ?: return) < next.timeUs) return
+        while (true) {
+            val pic = video.peekFirst()?.takeIf { it.timeUs < next.timeUs }
+            val snd = audio.peekFirst()?.takeIf { it.timeUs < next.timeUs }
+            if (pic == null && snd == null) break
+            if (pic != null && (snd == null || pic.timeUs <= snd.timeUs)) {
+                video.removeFirst()
+                muxer.video(pic.timeUs - firstVideoUs, pic.bytes, pic.key)
+            } else if (snd != null) {
+                audio.removeFirst()
+                muxer.audio(snd.timeUs - firstVideoUs, snd.bytes)
+            }
+        }
+        segment(muxer.segment(), next.timeUs - first.timeUs, first.timeUs)
+    }
+
+    private fun drain(
+        codec: MediaCodec,
+        timeoutUs: Long,
+        format: (MediaFormat) -> Unit,
+        sample: (Sample) -> Unit,
+    ) {
+        val info = MediaCodec.BufferInfo()
+        var timeout = timeoutUs
+        while (!closed) {
+            val index = codec.dequeueOutputBuffer(info, timeout)
+            timeout = 0
+            when {
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> format(codec.outputFormat)
+                index < 0 -> return
+                else -> try {
+                    if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                        val output = checkNotNull(codec.getOutputBuffer(index))
+                        output.position(info.offset)
+                        output.limit(info.offset + info.size)
+                        sample(Sample(info.presentationTimeUs, copy(output),
+                            info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0))
+                    }
+                } finally {
+                    codec.releaseOutputBuffer(index, false)
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val DISPLAY_PREFIX = "MediaDroyd Cast: "
+        private const val AUDIO_HZ = 48_000
+        private const val AAC_FRAMES = 1024
+        private const val DISPLAY_FLAGS =
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+
+        fun create(
+            context: Context,
+            target: CastDevices.Device,
+            segment: (ByteArray, Long, Long) -> Unit,
+            failure: (Exception) -> Unit,
+        ): CastPictureEncoder {
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            var input: Surface? = null
+            try {
+                val profile = target.pictureProfile
+                val name = DISPLAY_PREFIX + target.name
+                val format = MediaFormat.createVideoFormat(
+                    MediaFormat.MIMETYPE_VIDEO_AVC, profile.width, profile.height,
+                ).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                    val level = if (profile == CastPictureProfile.FULL_HD) {
+                        MediaCodecInfo.CodecProfileLevel.AVCLevel42
+                    } else {
+                        MediaCodecInfo.CodecProfileLevel.AVCLevel41
+                    }
+                    setInteger(MediaFormat.KEY_LEVEL, level)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, profile.fps)
+                    setInteger(MediaFormat.KEY_BIT_RATE, profile.bitRate)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                        setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, profile.fps.toFloat())
+                    }
+                }
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                input = codec.createInputSurface()
+                codec.start()
+                val manager = context.getSystemService(DisplayManager::class.java)
+                val virtual = if (Build.VERSION.SDK_INT >= 34) {
+                    val config = VirtualDisplayConfig.Builder(name, profile.width, profile.height, 160)
+                        .setSurface(input)
+                        .setRequestedRefreshRate(profile.fps.toFloat())
+                        .setFlags(DISPLAY_FLAGS)
+                        .build()
+                    manager.createVirtualDisplay(config)
+                } else {
+                    manager.createVirtualDisplay(name, profile.width, profile.height, 160, input, DISPLAY_FLAGS)
+                }
+                return CastPictureEncoder(codec, input, checkNotNull(virtual), profile.fps, segment, failure)
+            } catch (problem: Exception) {
+                release(codec)
+                input?.release()
+                throw problem
+            }
+        }
+
+        private fun release(codec: MediaCodec) {
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
+        }
+
+        private fun copy(buffer: ByteBuffer) = ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) }
+    }
+}
+
+/** Resamples the PCM output and feeds the AAC encoder a continuous clock, filling silent intervals. */
+@OptIn(UnstableApi::class)
+private class CastPcmTimeline {
+    private class Chunk(val frame: Long, val bytes: ByteArray)
+
+    private val pending = ArrayDeque<Chunk>()
+    private val sonic = SonicAudioProcessor()
+    private var inputRate = 0
+    private var nextFrame = 0L
+
+    fun add(pcm: CastPcm) {
+        val start = frame(pcm.timeUs)
+        val inFormat = AudioProcessor.AudioFormat(pcm.sampleRate, pcm.channels, pcm.encoding)
+        val stereo = AudioProcessor.AudioFormat(pcm.sampleRate, 2, C.ENCODING_PCM_16BIT)
+        if (inputRate != pcm.sampleRate || abs(nextFrame - start) > RATE / 12L) {
+            inputRate = pcm.sampleRate
+            nextFrame = start
+            sonic.setOutputSampleRateHz(RATE)
+            sonic.configure(stereo)
+            sonic.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        }
+        val frames = pcm.data.size / inFormat.bytesPerFrame
+        val input = ByteBuffer.wrap(pcm.data).order(ByteOrder.nativeOrder())
+        val output = ByteBuffer.allocateDirect(frames * FRAME_BYTES).order(ByteOrder.nativeOrder())
+        val matrix = ChannelMixingMatrix.createForConstantPower(pcm.channels, 2)
+        AudioMixingUtil.mix(input, inFormat, output, stereo, matrix, frames, false, false)
+        output.flip()
+        val converted = if (sonic.isActive) {
+            sonic.queueInput(output)
+            sonic.output
+        } else {
+            output
+        }
+        val bytes = ByteArray(converted.remaining()).also(converted::get)
+        if (bytes.isNotEmpty()) {
+            pending += Chunk(nextFrame, bytes)
+            nextFrame += bytes.size / FRAME_BYTES
+        }
+        while (pending.size > 256) pending.removeFirst()
+    }
+
+    fun read(timeUs: Long, frames: Int): ByteArray {
+        val at = frame(timeUs)
+        val end = at + frames
+        val bytes = ByteArray(frames * FRAME_BYTES)
+        while (true) {
+            val chunk = pending.peekFirst() ?: break
+            if (chunk.frame >= end) break
+            val stop = chunk.frame + chunk.bytes.size / FRAME_BYTES
+            val lo = maxOf(at, chunk.frame)
+            val hi = minOf(end, stop)
+            if (hi > lo) chunk.bytes.copyInto(bytes, ((lo - at) * FRAME_BYTES).toInt(),
+                ((lo - chunk.frame) * FRAME_BYTES).toInt(), ((hi - chunk.frame) * FRAME_BYTES).toInt())
+            if (stop > end) break
+            pending.removeFirst()
+        }
+        return bytes
+    }
+
+    private fun frame(us: Long) = (us * RATE + 500_000L) / 1_000_000L
+
+    private companion object {
+        const val RATE = 48_000
+        const val FRAME_BYTES = 4
+    }
+}
