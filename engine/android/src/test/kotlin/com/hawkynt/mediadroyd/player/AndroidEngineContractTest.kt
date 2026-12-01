@@ -5,6 +5,7 @@ import android.os.Looper
 import android.view.Surface
 import android.view.View
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig
+import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
 import com.hawkynt.mediadroyd.engine.FakePlaybackEngine
 import com.hawkynt.mediadroyd.engine.HandoverEngine
@@ -15,6 +16,7 @@ import com.hawkynt.mediadroyd.engine.PlaybackTuning
 import com.hawkynt.mediadroyd.engine.VideoOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -75,14 +77,19 @@ class AndroidEngineContractTest : PlaybackEngineContract() {
         val panel = PlayerPanel.inflate(RuntimeEnvironment.getApplication())
         val queue = PlaybackQueue(phone, { false }, {}, {})
         try {
+            panel.show(phone, queue)
+            val playerView = panel.root as PlayerView
+            val localPlayer = playerView.player
             panel.show(phone, queue, instead = controls)
+            assertSame(localPlayer, playerView.player)
             val playPause = panel.root.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause)
             playPause.performClick()
             tv.advance(0)
             assertFalse(phone.exo.playWhenReady)
             assertTrue(tv.isPlaying)
 
-            val player = (panel.root as PlayerView).player!!
+            val controller = panel.root.findViewById<PlayerControlView>(androidx.media3.ui.R.id.exo_controller)
+            val player = controller.player!!
             assertTrue(player.isCurrentMediaItemSeekable)
             player.seekTo(24_000)
             tv.advance(0)
@@ -92,6 +99,12 @@ class AndroidEngineContractTest : PlaybackEngineContract() {
             playPause.performClick()
             tv.advance(0)
             assertFalse(tv.isPlaying)
+
+            panel.controlsEnabled = false
+            panel.controlsEnabled = true
+            assertSame(controls, controller.player)
+            panel.show(phone, queue)
+            assertSame(localPlayer, controller.player)
         } finally {
             panel.show(null)
             controls.detach()
