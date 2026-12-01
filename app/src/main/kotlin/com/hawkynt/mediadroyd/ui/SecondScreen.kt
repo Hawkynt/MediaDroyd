@@ -43,6 +43,16 @@ fun rememberExternalDisplay(): Display? {
 private fun DisplayManager.presentationDisplay(): Display? =
     getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
 
+/** Google Home's 1080p Cast presentation is exposed as 60 Hz while its encoder samples at 30000/1001 fps. */
+internal val Display.castStreamLimitHz: Float?
+    get() = mode.let {
+        if (name == "Cast Receiver" && it.physicalWidth == 1920 && it.physicalHeight == 1080 && it.refreshRate == 60f) {
+            30_000f / 1001
+        } else {
+            null
+        }
+    }
+
 /**
  * The video alone, full screen on [display]; the phone keeps the controls. Uses the same player
  * panel as the phone, so fit, zoom and picture correction apply there as well.

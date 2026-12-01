@@ -300,9 +300,8 @@ fun PhonePlayer(
     // Every frame equally long on screen: the film's rate times the chosen speed decides the display mode (TV boxes,
     // "Match the refresh rate") and the small speed change of Even frames, together (see PlaybackMath.evenPlayback).
     val displayActivity = remember(context) { context.findActivity() }
-    var judderFactor by remember { mutableFloatStateOf(1f) }
-    // False while no even rate is within reach (see PlaybackMath.smoothedWhenUneven).
-    var evenReachable by remember { mutableStateOf(true) }
+    var cadence by remember { mutableStateOf(PlaybackMath.EvenPlan(0f, 1f)) }
+    val judderFactor = cadence.speedFactor
     DisposableEffect(engine) {
         onDispose {
             displayActivity?.window?.let { it.attributes = it.attributes.apply { preferredDisplayModeId = 0 } }
@@ -387,29 +386,36 @@ fun PhonePlayer(
 
     val index = session.index
     val speed = state.speed
+    val externalDisplay = rememberExternalDisplay()
+    var onSecondScreen by remember { mutableStateOf(false) }
+    // Counts the presentations the system took down by itself, so the film goes back out on a fresh one.
+    var presentationsLost by remember { mutableIntStateOf(0) }
+    var presentation by remember { mutableStateOf<VideoPresentation?>(null) }
+    val presentedOn = presentation?.takeIf { it.isShowing }?.display
     // How far the screen and the media clock really are from what they say (ClockDrift), measured on as playback runs.
-    val clockDrift = remember(engine) { com.hawkynt.mediadroyd.player.ClockDrift() }
-    // Looks at the media clock a steady quarter second apart, across the rounds below.
-    var nextLook by remember(engine) { mutableLongStateOf(0L) }
-    // Checked again when the speed changes and every few seconds: a new video, a switched mode, a second screen.
-    LaunchedEffect(engine, speed) {
+    val clockDrift = remember(engine, presentedOn?.displayId, castingTo) { com.hawkynt.mediadroyd.player.ClockDrift() }
+    LaunchedEffect(engine, speed, presentedOn?.displayId, castingTo) {
+        // The direct Cast receiver sets its own playback cadence.
+        if (castingTo != null) {
+            cadence = PlaybackMath.EvenPlan(0f, 1f)
+            return@LaunchedEffect
+        }
+        var nextLook = 0L
         while (true) {
-            // Cast, the Chromecast times every frame itself: nothing of this screen's to even out.
-            if (castingTo != null) {
-                judderFactor = 1f
-                evenReachable = true
-                delay(3000)
-                continue
-            }
-            // The film's rate as the screen really sees it: a lock to the nominal refresh alone still slips a refresh
-            // every few seconds where the panel or the sound's clock runs a little off (judder all the same).
-            val frameRate = PlaybackMath.standardFrameRate(engine.frameRate) * clockDrift.ratio
+            // Choreographer samples the default display. For a presentation, correct only the measured media clock.
+            val drift = if (presentedOn == null) clockDrift.ratio else clockDrift.skew
+            val frameRate = PlaybackMath.standardFrameRate(engine.frameRate) * drift
             val window = displayActivity?.window
-            val display = window?.decorView?.display
-            val onOtherScreen = PlayerWindow.displayRefreshHz
-            val current = onOtherScreen ?: display?.mode?.refreshRate ?: display?.refreshRate ?: 0f
-            val sameSize = display?.supportedModes.orEmpty().filter {
-                it.physicalWidth == display?.mode?.physicalWidth && it.physicalHeight == display.mode.physicalHeight
+            val display = presentedOn ?: window?.decorView?.display
+            val mode = display?.mode
+            val current = mode?.refreshRate ?: 0f
+            val canSwitch = settings.matchRefreshRate && presentedOn == null
+            val sameSize = if (canSwitch && mode != null) {
+                display.supportedModes.filter {
+                    it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight
+                }
+            } else {
+                emptyList()
             }
             val direction = runCatching { PlaybackMath.JudderDirection.valueOf(settings.judderDirection) }
                 .getOrDefault(PlaybackMath.JudderDirection.NEAREST)
@@ -418,20 +424,24 @@ fun PhonePlayer(
                 speed,
                 sameSize.map { it.refreshRate },
                 current,
-                canSwitch = settings.matchRefreshRate && onOtherScreen == null,
+                canSwitch = canSwitch,
                 maxChange = settings.judderLimitPercent / 100f,
                 direction = direction,
+                transportLimitHz = presentedOn?.castStreamLimitHz,
             )
-            if (window != null && settings.matchRefreshRate && onOtherScreen == null && plan.refreshHz != current) {
+            if (window != null && canSwitch && plan.refreshHz != current) {
                 sameSize.firstOrNull { it.refreshRate == plan.refreshHz }?.let { mode ->
                     window.attributes = window.attributes.apply { preferredDisplayModeId = mode.modeId }
                 }
             }
             // Not for every last hair the measurement moves: each change of speed is handed to the sound.
-            if (kotlin.math.abs(plan.speedFactor / judderFactor - 1f) > SPEED_STEADY) judderFactor = plan.speedFactor
-            evenReachable = plan.even
-            // Three seconds of the screen's vsyncs and the media clock's position, for the next round — while it
-            // plays, from the platform's vsyncs, not Compose's frame clock, which would then never be idle.
+            val factor = cadence.speedFactor
+            cadence = if (kotlin.math.abs(plan.speedFactor / factor - 1f) > SPEED_STEADY) {
+                plan
+            } else {
+                plan.copy(speedFactor = factor)
+            }
+            // Collect the media clock's position and, on the phone, its vsyncs for the next round.
             val until = System.nanoTime() + 3_000_000_000L
             while (System.nanoTime() < until) {
                 if (!engine.isPlaying) {
@@ -439,12 +449,13 @@ fun PhonePlayer(
                     delay(250)
                     continue
                 }
-                val frameNs = nextVsync()
-                clockDrift.frame(frameNs, current)
+                val frameNs = if (presentedOn == null) nextVsync() else System.nanoTime()
+                if (presentedOn == null) clockDrift.frame(frameNs, current)
                 if (frameNs >= nextLook) {
                     clockDrift.position(System.nanoTime(), engine.positionMs, engine.speed, playing = true)
                     nextLook = frameNs + 250_000_000L
                 }
+                if (presentedOn != null) delay(250)
             }
         }
     }
@@ -548,11 +559,6 @@ fun PhonePlayer(
 
     // The file's own chapters (Chapters), marked on the time bar.
     val chapters = session.chapters
-    val externalDisplay = rememberExternalDisplay()
-    var onSecondScreen by remember { mutableStateOf(false) }
-    // Counts the presentations the system took down by itself, so the film goes back out on a fresh one.
-    var presentationsLost by remember { mutableIntStateOf(0) }
-    var presentation by remember { mutableStateOf<VideoPresentation?>(null) }
     DisposableEffect(engine) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         val listener = object : PlaybackEngine.Listener {
@@ -833,7 +839,6 @@ fun PhonePlayer(
             }
             darkPhone.secondScreen(true)
             PlayerWindow.elsewhere = true
-            PlayerWindow.displayRefreshHz = display.refreshRate
             com.hawkynt.mediadroyd.player.PlaybackService.start(context)
         }
         if (android.os.Build.VERSION.SDK_INT >= 31) {
@@ -842,7 +847,6 @@ fun PhonePlayer(
         onDispose {
             darkPhone.secondScreenGone()
             phoneDark = false
-            PlayerWindow.displayRefreshHz = null
             if (PlayerWindow.elsewhere) com.hawkynt.mediadroyd.player.PlaybackService.stop(context)
             PlayerWindow.elsewhere = false
             if (android.os.Build.VERSION.SDK_INT >= 31) {
@@ -932,10 +936,7 @@ fun PhonePlayer(
 
     // The video's own picture correction, with the brightness swipe's gamma on top once past the maximum; every frame
     // on screen for its own time where the screen cannot show the film's rate evenly (PlaybackMath.smoothedWhenUneven).
-    val shownPicture = com.hawkynt.mediadroyd.player.PlaybackMath.smoothedWhenUneven(
-        picture,
-        com.hawkynt.mediadroyd.player.PlaybackMath.EvenPlan(0f, judderFactor, evenReachable),
-    ).copy(gamma = picture.gamma * gammaBoost).let {
+    val shownPicture = PlaybackMath.smoothedWhenUneven(picture, cadence).copy(gamma = picture.gamma * gammaBoost).let {
         // A neural upscaler saved for a video plays as Standard where this device has not passed its test.
         val neuralSaved = it.upscaler == com.hawkynt.mediadroyd.player.PictureAdjustment.Upscaler.NEURAL
         val rifeSaved = it.interpolation.isNeural
@@ -1047,6 +1048,8 @@ fun PhonePlayer(
                 null
             }
             active.filters = shownPicture
+            active.outputPeriodNs = cadence.refreshHz.takeIf { presentedOn != null && it > 0f }
+                ?.let { (1_000_000_000.0 / it).toLong() }
             active.warp = bend
             active.hdr = transfer.takeIf { toneMapped }
             active.sourceBits = format?.bitDepth ?: 8
@@ -1329,7 +1332,7 @@ fun PhonePlayer(
                 },
                 screenWidth = mode?.physicalWidth ?: 0,
                 screenHeight = mode?.physicalHeight ?: 0,
-                refreshHz = mode?.refreshRate ?: 0f,
+                refreshHz = if (presentedOn != null) cadence.refreshHz else mode?.refreshRate ?: 0f,
                 loudnessDb = settings.loudness + loudnessBoostDb,
                 nightMode = nightMode,
                 evenLoudness = settings.evenLoudness,

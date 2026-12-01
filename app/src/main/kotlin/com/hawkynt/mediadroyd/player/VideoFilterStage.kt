@@ -589,6 +589,10 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
     private val blendRefresh = RefreshPeriod()
     private var inBlendRefresh = false
 
+    /** The attached output's picture period when its clock is separate from the phone's refresh callbacks. */
+    @Volatile
+    var outputPeriodNs: Long? = null
+
     /**
      * Whether each picture is waited for until the graphics chip has drawn it — for PictureChecker's dry run, so
      * the thread's busy time holds the chip's work too; in playback the chip works on while the thread goes on.
@@ -2425,7 +2429,7 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         val waiting = !picture.interpolation.isMotionCompensated && later == 2 && blendPhase >= 1f
         // Even's window is one refresh: the share of the time between the two frames a refresh lasts.
         val refreshShare = if (blendTimeline.intervalNs > 0) {
-            blendRefresh.periodNs.toFloat() / blendTimeline.intervalNs
+            (outputPeriodNs ?: blendRefresh.periodNs).toFloat() / blendTimeline.intervalNs
         } else {
             0f
         }
