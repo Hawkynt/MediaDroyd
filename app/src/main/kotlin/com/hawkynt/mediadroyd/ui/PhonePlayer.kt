@@ -542,11 +542,11 @@ fun PhonePlayer(
     fun startHold(forward: Boolean) {
         holdJob?.cancel()
         val startedAt = android.os.SystemClock.uptimeMillis()
-        var target = engine.positionMs
+        var target = handover.positionMs
         holdJob = holdScope.launch {
             while (true) {
                 val step = PlaybackMath.holdStepMs(android.os.SystemClock.uptimeMillis() - startedAt)
-                val end = engine.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
+                val end = handover.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
                 target = (target + if (forward) step else -step).coerceIn(0L, end)
                 holdTarget = target
                 show((if (forward) "» " else "« ") + clock(target))
@@ -558,7 +558,7 @@ fun PhonePlayer(
     fun endHold() {
         holdJob?.cancel()
         holdJob = null
-        holdTarget?.let { engine.seekTo(it) }
+        holdTarget?.let { handover.seekTo(it) }
         holdTarget = null
     }
     // Seek-bar thumbnails: the finger on the bar, and the current video's pictures, opened once per video.
@@ -658,10 +658,8 @@ fun PhonePlayer(
             askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    DisposableEffect(queuePlayer, castingTo) {
-        // Cast, the controls follow the Chromecast (EngineSessionPlayer over the engine handed to), and the app stays
-        // alive with the phone locked: playback goes on on the TV, the skips with it.
-        val castControls = castingTo?.let {
+    val castControls = remember(castingTo) {
+        castingTo?.let {
             com.hawkynt.mediadroyd.player.EngineSessionPlayer(
                 handover,
                 title = { session.current.title },
@@ -671,6 +669,10 @@ fun PhonePlayer(
                 onPrevious = { session.previous() },
             )
         }
+    }
+    val currentCastControls by androidx.compose.runtime.rememberUpdatedState(castControls)
+    DisposableEffect(queuePlayer, castControls) {
+        // The panel and the system session share the controls for the active Cast receiver.
         if (castControls != null) com.hawkynt.mediadroyd.player.PlaybackService.start(context)
         val controls = queuePlayer.publish(
             context,
@@ -869,7 +871,7 @@ fun PhonePlayer(
                 // The phone's view takes the picture back.
                 playerView?.showPicture(true)
                 playerView?.show(null)
-                playerView?.show(engine, queuePlayer)
+                playerView?.show(engine, queuePlayer, instead = currentCastControls)
             }
         }
     }
@@ -997,7 +999,7 @@ fun PhonePlayer(
     }
     fun routeVideo() {
         // The demo library's videos never play: no stage, no routing.
-        if (demo) return
+        if (demo || castingTo != null) return
         val target = (presentation?.takeIf { it.isShowing }?.playerView ?: playerView)?.surfaceView
         target?.let { watch(it) }
         val format = engine.videoFormat
@@ -1422,7 +1424,7 @@ fun PhonePlayer(
             AndroidView(
                 factory = { androidContext ->
                     PlayerPanel.inflate(androidContext).apply {
-                        show(engine, queuePlayer)
+                        show(engine, queuePlayer, instead = castControls)
                         // Start on the bare picture; a tap shows the controls, inactivity hides them.
                         setUpControls(
                             ControlsTimeoutMs,
@@ -1438,10 +1440,11 @@ fun PhonePlayer(
                 },
                 update = { view ->
                     val panel = playerView ?: return@AndroidView
+                    panel.show(engine, queuePlayer, instead = castControls)
                     panel.applySubtitleLook(engine, state.subtitleLook)
                     // While the picture is on the other screen the phone's surface would keep showing the
                     // last frame it got; it is hidden so the phone stays black behind the controls.
-                    val elsewhere = presentation?.isShowing == true
+                    val elsewhere = castControls != null || presentation?.isShowing == true
                     panel.showPicture(!elsewhere)
                     if (!elsewhere) panel.applyVideoLook(state.fit, zoom, pan, panel.drift(), warpShown)
                     panel.showShape(engine.videoFormat)
@@ -1475,7 +1478,7 @@ fun PhonePlayer(
                             onTap = { playerView?.showControls() },
                             onDoubleTap = { side ->
                                 val forward = side == Side.RIGHT
-                                engine.seekTo(PlaybackMath.seekBy(engine.positionMs, engine.durationMs, forward))
+                                handover.seekTo(PlaybackMath.seekBy(handover.positionMs, handover.durationMs, forward))
                                 show(if (forward) "+15 s" else "−15 s")
                             },
                             onSwipe = ::swipe,
@@ -1493,7 +1496,7 @@ fun PhonePlayer(
                 )
             }
             scrub?.takeIf { controlsVisible && !inPip }?.let {
-                SeekPreviewCard(it, engine.durationMs, seekPreviews, clock(it.positionMs))
+                SeekPreviewCard(it, handover.durationMs, seekPreviews, clock(it.positionMs))
             }
             // When the film will be over on the clock, on the free right end of Media3's time row.
             if (controlsVisible && !inPip) {
@@ -1502,9 +1505,9 @@ fun PhonePlayer(
                     while (true) {
                         endsAt = PlaybackMath.endsAtMs(
                             System.currentTimeMillis(),
-                            engine.positionMs,
-                            engine.durationMs,
-                            engine.speed,
+                            handover.positionMs,
+                            handover.durationMs,
+                            handover.speed,
                         )
                         delay(1000)
                     }
@@ -1799,7 +1802,7 @@ fun PhonePlayer(
                             },
                             onDoubleTap = { side ->
                                 val forward = side == Side.RIGHT
-                                engine.seekTo(PlaybackMath.seekBy(engine.positionMs, engine.durationMs, forward))
+                                handover.seekTo(PlaybackMath.seekBy(handover.positionMs, handover.durationMs, forward))
                                 show(if (forward) "+15 s" else "−15 s")
                             },
                             onSwipe = ::swipe,

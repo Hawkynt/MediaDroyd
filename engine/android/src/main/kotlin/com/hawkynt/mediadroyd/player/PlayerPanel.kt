@@ -5,6 +5,7 @@ import android.view.LayoutInflater
 import android.view.SurfaceView
 import android.view.View
 import androidx.annotation.OptIn
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -30,9 +31,9 @@ class PlayerPanel private constructor(private val view: PlayerView) {
     /** The display the panel shows on, null before it is attached. */
     val display: android.view.Display? get() = view.display
 
-    /** Shows [engine]'s pictures and, through [queue], its controls (the engine itself without a queue); none: null. */
-    fun show(engine: AndroidPlaybackEngine?, queue: PlaybackQueue? = null) {
-        view.player = queue?.player ?: engine?.exo
+    /** Shows [engine]'s pictures and its controls through [queue], or [instead] while a Cast receiver is playing. */
+    fun show(engine: AndroidPlaybackEngine?, queue: PlaybackQueue? = null, instead: Player? = null) {
+        view.player = instead ?: queue?.player ?: engine?.exo
     }
 
     /** Whether Media3's controls may show at all (not in picture in picture). */
