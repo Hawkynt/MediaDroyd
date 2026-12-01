@@ -16,6 +16,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -35,8 +36,11 @@ class CastSession(
     private val heartbeatMs: Long = HEARTBEAT_MS,
 ) : AutoCloseable {
 
-    /** The device's two directions and how to close them. */
-    class Link(val input: InputStream, val output: OutputStream, val close: () -> Unit)
+    /** The connected socket's streams, its [localAddress], and how to close it. */
+    class Link(val input: InputStream, val output: OutputStream, val localAddress: InetAddress, val close: () -> Unit)
+
+    /** The sender address selected by the socket route to the receiver. */
+    val localAddress: InetAddress get() = link.localAddress
 
     /** The receiver's player. */
     enum class State { IDLE, LOADING, BUFFERING, PLAYING, PAUSED, CLOSED }

@@ -15,9 +15,9 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
- * Plays on a Chromecast (README "Screens and TV"): the video the screens open is served as it is by [server] —
- * [video] reads it, [subtitle] gives each subtitle file beside it as WebVTT — and loaded into the Default Media
- * Receiver over the session [connect] opens (once, on first use); the receiver decodes and times every frame itself.
+ * Plays on a Chromecast (README "Screens and TV"): [video] and the WebVTT files from [subtitle] are served on the
+ * local address of the session [connect] opens (once, on first use). The Default Media Receiver loads them over
+ * that connection's network and decodes and times every frame itself.
  * Play, pause, seeks, the speed and the subtitles are sent to it; what it reports comes back as the engine's state and
  * events, told through [deliver] (the screens' thread). Nothing of the picture is on the phone: [videoOutput] is kept
  * but unused. Every message goes out on a thread of its own, never the caller's — Android allows no network on its
@@ -25,7 +25,6 @@ import java.util.concurrent.TimeUnit
  */
 class CastPlaybackEngine(
     private val connect: () -> CastSession,
-    private val server: CastServer,
     private val video: (path: String) -> CastServer.Source?,
     private val subtitle: (MediaRequest.SubtitleFile) -> CastServer.Source?,
     private val describe: (path: String) -> String? = { null },
@@ -37,8 +36,10 @@ class CastPlaybackEngine(
     private val worker = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "cast-engine").apply { isDaemon = true } }
         .apply { removeOnCancelPolicy = true }
     private val listeners = CopyOnWriteArrayList<PlaybackEngine.Listener>()
-    @Volatile private var session: CastSession? = null
-    @Volatile private var served = emptyList<String>()
+    private class Receiver(val session: CastSession, val server: CastServer)
+
+    @Volatile private var receiver: Receiver? = null
+    private var served = emptyList<String>()
     @Volatile private var textTracks = emptyList<Track>()
     @Volatile private var shownText: Int? = null
 
@@ -64,9 +65,9 @@ class CastPlaybackEngine(
     val playRequested: Boolean get() = wantPlay
 
     override val positionMs: Long
-        get() = pendingMs ?: session?.takeIf { loaded }?.positionMs ?: 0
+        get() = pendingMs ?: receiver?.takeIf { loaded }?.session?.positionMs ?: 0
 
-    override val durationMs: Long get() = session?.takeIf { loaded }?.status?.durationMs ?: 0
+    override val durationMs: Long get() = receiver?.takeIf { loaded }?.session?.status?.durationMs ?: 0
 
     override var videoOutput: VideoOutput? = null
 
@@ -113,29 +114,25 @@ class CastPlaybackEngine(
                 failLoad(attempt, "cast:unreadable")
                 return@execute
             }
-            val url = server.serve(source)
-            val subtitles = request.subtitles.mapIndexedNotNull { i, file ->
-                runCatching { subtitle(file) }.getOrNull()?.let {
-                    CastMedia.Subtitle(i + 1, server.serve(it), file.language ?: "und", file.label)
-                }
-            }
-            served = listOf(url) + subtitles.map { it.url }
-            val media = CastMedia(
-                url = url,
-                contentType = source.contentType,
-                title = describe(request.path),
-                subtitles = subtitles,
-            )
-            val s = runCatching { session ?: connect() }.getOrElse {
+            val subtitleSources = request.subtitles.map { runCatching { subtitle(it) }.getOrNull() }
+            val title = describe(request.path)
+            val connected = runCatching { receiver ?: connectReceiver() }.getOrElse {
                 failLoad(attempt, "cast:unreachable")
                 return@execute
             }
-            if (!attach(s)) {
-                s.close()
-                return@execute
+            val media = synchronized(this) {
+                if (!expectLoad(attempt)) return@execute
+                val url = connected.server.serve(source)
+                val subtitles = subtitleSources.mapIndexedNotNull { i, track ->
+                    track?.let {
+                        val file = request.subtitles[i]
+                        CastMedia.Subtitle(i + 1, connected.server.serve(it), file.language ?: "und", file.label)
+                    }
+                }
+                served = listOf(url) + subtitles.map { it.url }
+                CastMedia(url, source.contentType, title = title, subtitles = subtitles)
             }
-            if (!expectLoad(attempt)) return@execute
-            runCatching { s.load(media, request.startMs, rate, shown, wantPlay) }
+            runCatching { connected.session.load(media, request.startMs, rate, shown, wantPlay) }
                 .onFailure { failLoad(attempt, "cast:lost") }
         }
     }
@@ -177,18 +174,20 @@ class CastPlaybackEngine(
     @Synchronized
     override fun close() {
         clearLoad()
-        val s = session
-        session = null
-        if (s != null) {
+        val connected = receiver
+        forgetServed()
+        receiver = null
+        if (connected != null) {
+            val s = connected.session
             // What the receiver says from now on is about a video no longer open here.
             s.onStatus = {}
+            connected.server.close()
             worker.execute {
                 runCatching { s.stopMedia() }
                 s.close()
             }
         }
         worker.shutdown()
-        forgetServed()
         openedPath = null
         loaded = false
         pendingMs = null
@@ -196,12 +195,20 @@ class CastPlaybackEngine(
         setState(PlaybackState.IDLE)
     }
 
-    @Synchronized
-    private fun attach(s: CastSession): Boolean {
-        if (worker.isShutdown) return false
-        session = s
-        s.onStatus = ::onStatus
-        return true
+    private fun connectReceiver(): Receiver {
+        val session = connect()
+        try {
+            return synchronized(this) {
+                check(!worker.isShutdown)
+                Receiver(session, CastServer(session.localAddress)).also {
+                    session.onStatus = ::onStatus
+                    receiver = it
+                }
+            }
+        } catch (failure: Exception) {
+            session.close()
+            throw failure
+        }
     }
 
     @Synchronized
@@ -272,7 +279,7 @@ class CastPlaybackEngine(
     }
 
     private fun send(what: (CastSession) -> Unit) {
-        val s = session ?: return
+        val s = receiver?.session ?: return
         if (worker.isShutdown) return
         worker.execute { runCatching { what(s) } }
     }
@@ -292,7 +299,7 @@ class CastPlaybackEngine(
     private fun tell(what: (PlaybackEngine.Listener) -> Unit) = deliver { listeners.forEach(what) }
 
     private fun forgetServed() {
-        served.forEach(server::forget)
+        receiver?.server?.let { server -> served.forEach(server::forget) }
         served = emptyList()
     }
 }

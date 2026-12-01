@@ -7,11 +7,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 
 class CastServerTest {
     private val video = ByteArray(100_000) { (it * 31).toByte() }
-    private val server = CastServer(host = "127.0.0.1", port = 0)
+    private val server = CastServer(host = InetAddress.getByName("127.0.0.1"), port = 0)
 
     @After
     fun stop() = server.close()

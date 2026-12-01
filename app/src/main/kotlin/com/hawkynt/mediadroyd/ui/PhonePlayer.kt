@@ -1394,7 +1394,8 @@ fun PhonePlayer(
                                     TextButton(
                                         onClick = {
                                             choosingCast = false
-                                            castingTo = device.takeIf { casting.castTo(it) }
+                                            casting.castTo(device)
+                                            castingTo = device
                                         },
                                     ) { Text(device.name) }
                                 }
