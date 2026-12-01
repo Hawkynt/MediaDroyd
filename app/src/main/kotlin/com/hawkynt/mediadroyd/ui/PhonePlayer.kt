@@ -288,6 +288,7 @@ fun PhonePlayer(
                     "cast:unreachable" -> "Couldn't connect to the Chromecast."
                     "cast:unreadable" -> "Couldn't open this file for the Chromecast."
                     "cast:timeout" -> "The Chromecast didn't start playback."
+                    "cast:encode" -> "This phone couldn't stream the processed picture."
                     else -> "The Chromecast connection ended."
                 }
                 android.widget.Toast.makeText(context, reason, android.widget.Toast.LENGTH_LONG).show()
@@ -328,6 +329,8 @@ fun PhonePlayer(
     // The routing of the picture (see routeVideo), asked at once when a decoder starts: FFmpeg's must reach the
     // filters' stage before its first pictures, or they go through the slow window path, late, and are dropped.
     val routeAtOnce = remember { arrayOfNulls<() -> Unit>(1) }
+    val filterStage = remember { arrayOfNulls<com.hawkynt.mediadroyd.player.VideoFilterStage>(1) }
+    val routedTo = remember { arrayOfNulls<android.view.SurfaceView>(1) }
     DisposableEffect(engine) {
         val listener = object : PlaybackEngine.Listener {
             override fun onFirstFrame() {
@@ -402,12 +405,14 @@ fun PhonePlayer(
     // Counts the presentations the system took down by itself, so the film goes back out on a fresh one.
     var presentationsLost by remember { mutableIntStateOf(0) }
     var presentation by remember { mutableStateOf<VideoPresentation?>(null) }
+    val renderedDisplay = castingTo?.let { casting.renderedDisplay }
+    val directCast = castingTo != null && renderedDisplay == null
     val presentedOn = presentation?.takeIf { it.isShowing }?.display
     // How far the screen and the media clock really are from what they say (ClockDrift), measured on as playback runs.
     val clockDrift = remember(engine, presentedOn?.displayId, castingTo) { com.hawkynt.mediadroyd.player.ClockDrift() }
     LaunchedEffect(engine, speed, presentedOn?.displayId, castingTo) {
         // The direct Cast receiver sets its own playback cadence.
-        if (castingTo != null) {
+        if (directCast) {
             cadence = PlaybackMath.EvenPlan(0f, 1f)
             return@LaunchedEffect
         }
@@ -438,7 +443,8 @@ fun PhonePlayer(
                 canSwitch = canSwitch,
                 maxChange = settings.judderLimitPercent / 100f,
                 direction = direction,
-                transportLimitHz = presentedOn?.castStreamLimitHz,
+                transportLimitHz = if (renderedDisplay != null) castingTo?.pictureProfile?.fps?.toFloat()
+                    else presentedOn?.castStreamLimitHz,
             )
             if (window != null && canSwitch && plan.refreshHz != current) {
                 sameSize.firstOrNull { it.refreshRate == plan.refreshHz }?.let { mode ->
@@ -658,8 +664,8 @@ fun PhonePlayer(
             askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    val castControls = remember(castingTo) {
-        castingTo?.let {
+    val castControls = remember(directCast) {
+        if (directCast) {
             com.hawkynt.mediadroyd.player.EngineSessionPlayer(
                 handover,
                 title = { session.current.title },
@@ -668,9 +674,8 @@ fun PhonePlayer(
                 onNext = { session.next() },
                 onPrevious = { session.previous() },
             )
-        }
+        } else null
     }
-    val currentCastControls by androidx.compose.runtime.rememberUpdatedState(castControls)
     DisposableEffect(queuePlayer, castControls) {
         // The panel and the system session share the controls for the active Cast receiver.
         if (castControls != null) com.hawkynt.mediadroyd.player.PlaybackService.start(context)
@@ -834,14 +839,31 @@ fun PhonePlayer(
     // The video on the external display while the phone keeps the controls; back to the phone when switched off or
     // while the display is away. The choice itself stays for the whole queue: a wireless display that drops out for a
     // moment as the next video starts (Smart View reconnecting) gets the film back as soon as it is there again.
-    DisposableEffect(onSecondScreen, externalDisplay?.displayId, presentationsLost) {
-        val display = externalDisplay
-        if (onSecondScreen && display != null) {
+    val presentationTarget = renderedDisplay ?: externalDisplay?.takeIf { onSecondScreen && castingTo == null }
+    fun releasePresentation() {
+        val shown = presentation ?: return
+        if (routedTo[0] != null && routedTo[0] === shown.playerView.surfaceView) {
+            filterStage[0]?.setOutput(null)
+            routedTo[0] = null
+        }
+        val output = engine.videoOutput as? AndroidPlaybackEngine.SurfaceViewOutput
+        if (output?.view === shown.playerView.surfaceView) engine.videoOutput = null
+        shown.release()
+        presentation = null
+        playerView?.showPicture(true)
+    }
+
+    DisposableEffect(presentationTarget?.displayId, presentationsLost) {
+        val display = presentationTarget
+        if (display != null) {
             presentation = VideoPresentation(context, display, engine).also {
                 val shownAt = android.os.SystemClock.uptimeMillis()
                 // One taken down at once again is not a passing dropout: the film comes back here for good.
                 it.onLost = {
-                    if (android.os.SystemClock.uptimeMillis() - shownAt < LOST_AT_ONCE_MS) {
+                    if (renderedDisplay != null) {
+                        casting.stop()
+                        castingTo = null
+                    } else if (android.os.SystemClock.uptimeMillis() - shownAt < LOST_AT_ONCE_MS) {
                         onSecondScreen = false
                     } else {
                         presentationsLost++
@@ -850,6 +872,7 @@ fun PhonePlayer(
                 it.show()
                 attachSubtitles(it.playerView)
             }
+            if (renderedDisplay != null) casting.releaseRenderedPicture = ::releasePresentation
             darkPhone.secondScreen(true)
             PlayerWindow.elsewhere = true
             com.hawkynt.mediadroyd.player.PlaybackService.start(context)
@@ -858,6 +881,7 @@ fun PhonePlayer(
             runCatching { pipActivity?.setPictureInPictureParams(PlayerWindow.params()) }
         }
         onDispose {
+            if (renderedDisplay != null) casting.releaseRenderedPicture = null
             darkPhone.secondScreenGone()
             phoneDark = false
             if (PlayerWindow.elsewhere) com.hawkynt.mediadroyd.player.PlaybackService.stop(context)
@@ -865,14 +889,7 @@ fun PhonePlayer(
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 runCatching { pipActivity?.setPictureInPictureParams(PlayerWindow.params()) }
             }
-            presentation?.let {
-                it.release()
-                presentation = null
-                // The phone's view takes the picture back.
-                playerView?.showPicture(true)
-                playerView?.show(null)
-                playerView?.show(engine, queuePlayer, instead = currentCastControls)
-            }
+            releasePresentation()
         }
     }
 
@@ -972,8 +989,6 @@ fun PhonePlayer(
     // HDR on a screen without HDR, which the stage tone-maps — HDR on a screen that shows it goes to the screen as it
     // is, unfiltered — and it draws into the view that shows the picture, on the phone or the second screen;
     // otherwise the player draws straight into that view.
-    val filterStage = remember { arrayOfNulls<com.hawkynt.mediadroyd.player.VideoFilterStage>(1) }
-    val routedTo = remember { arrayOfNulls<android.view.SurfaceView>(1) }
     // A SurfaceView's surface goes when the view leaves the screen and comes anew: the stage lets go of it before
     // it is destroyed (setOutput returns once it has), and the picture is routed again into the new one.
     val watchedViews = remember { java.util.WeakHashMap<android.view.SurfaceView, Unit>() }
@@ -999,7 +1014,7 @@ fun PhonePlayer(
     }
     fun routeVideo() {
         // The demo library's videos never play: no stage, no routing.
-        if (demo || castingTo != null) return
+        if (demo || directCast) return
         val target = (presentation?.takeIf { it.isShowing }?.playerView ?: playerView)?.surfaceView
         target?.let { watch(it) }
         val format = engine.videoFormat
@@ -1073,12 +1088,17 @@ fun PhonePlayer(
                 engine.videoOutput = AndroidPlaybackEngine.SurfaceOutput(active.inputSurface)
                 engine.planesTo(active)
                 // Taken on a later round when the view's surface is not free yet.
-                if (active.setOutput(target!!.holder.surface)) routedTo[0] = target
+                if (active.setOutput(target.holder.surface)) routedTo[0] = target
             }
-        } else if (routedTo[0] != null) {
-            stage.setOutput(null)
-            routedTo[0] = null
-            target?.let { engine.videoOutput = AndroidPlaybackEngine.SurfaceViewOutput(it) }
+        } else {
+            if (routedTo[0] != null) {
+                stage.setOutput(null)
+                routedTo[0] = null
+            }
+            val output = engine.videoOutput as? AndroidPlaybackEngine.SurfaceViewOutput
+            if (target != null && target.holder.surface.isValid && output?.view !== target) {
+                engine.videoOutput = AndroidPlaybackEngine.SurfaceViewOutput(target)
+            }
         }
         // Only a picture drawn by the stage is cropped, or panoramic.
         cropShare = if (routedTo[0] != null) stage.cropShare else 1f to 1f
@@ -1389,17 +1409,22 @@ fun PhonePlayer(
                     title = { Text(castingTo?.let { "Playing on ${it.name}" } ?: "Play on a TV") },
                     text = {
                         androidx.compose.foundation.layout.Column {
-                            if (castingTo == null && !casting.canCast(path)) {
-                                Text("A Chromecast cannot play this file's format; it stays on this phone.")
-                            } else if (castingTo == null) {
+                            if (castingTo == null) {
                                 for (device in castList) {
                                     TextButton(
                                         onClick = {
                                             choosingCast = false
                                             casting.castTo(device)
-                                            castingTo = device
+                                            castingTo = casting.device
                                         },
                                     ) { Text(device.name) }
+                                    if (casting.canCast(path)) {
+                                        TextButton(onClick = {
+                                            choosingCast = false
+                                            casting.castTo(device, originalFile = true)
+                                            castingTo = casting.device
+                                        }) { Text("Play original file on ${device.name}") }
+                                    }
                                 }
                             }
                         }

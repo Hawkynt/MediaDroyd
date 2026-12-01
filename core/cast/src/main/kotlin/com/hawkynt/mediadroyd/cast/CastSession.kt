@@ -59,6 +59,7 @@ class CastSession(
         val rate: Float = 1f,
         val durationMs: Long? = null,
         val activeTracks: List<Int> = emptyList(),
+        val contentId: String? = null,
     )
 
     private val sender = "sender-" + java.util.UUID.randomUUID().toString().take(8)
@@ -112,7 +113,7 @@ class CastSession(
             putJsonObject("media") {
                 put("contentId", media.url)
                 put("contentUrl", media.url)
-                put("streamType", "BUFFERED")
+                put("streamType", if (media.live) "LIVE" else "BUFFERED")
                 put("contentType", media.contentType)
                 putJsonObject("metadata") {
                     put("metadataType", 0)
@@ -144,7 +145,7 @@ class CastSession(
                 }
             }
             put("autoplay", autoplay)
-            put("currentTime", startMs / 1000.0)
+            if (!media.live) put("currentTime", startMs / 1000.0)
             put("playbackRate", speed.toDouble())
             putJsonArray("activeTrackIds") { subtitle?.let { add(JsonPrimitive(it)) } }
         }
@@ -169,6 +170,9 @@ class CastSession(
 
     /** Ends the video on the receiver; the receiver itself stays for the next. */
     fun stopMedia() = command("STOP") {}
+
+    /** Requests the receiver's current state and playhead. */
+    fun refreshStatus() = request(transportId(), CastMessage.MEDIA, "GET_STATUS") {}
 
     /** Waits until a [status] satisfies [what], at most [timeoutMs]; whether one did. */
     fun awaitStatus(timeoutMs: Long = 5_000, what: (Status) -> Boolean): Boolean {
@@ -278,16 +282,18 @@ class CastSession(
         val entries = json["status"] as? JsonArray ?: return
         val entry = entries.firstOrNull()?.jsonObject
         if (entry == null) {
-            update(status.copy(mediaSessionId = null, state = State.IDLE, atMs = positionMs, atNanos = clock()))
+            update(status.copy(mediaSessionId = null, state = State.IDLE, atMs = positionMs, atNanos = clock(),
+                contentId = null))
             return
         }
         fun number(key: String) = entry[key]?.jsonPrimitive?.doubleOrNull
         val state = runCatching { State.valueOf(entry["playerState"]!!.jsonPrimitive.content) }
             .getOrDefault(status.state)
         val media = entry["media"] as? JsonObject
+        val mediaSessionId = entry["mediaSessionId"]?.jsonPrimitive?.longOrNull ?: status.mediaSessionId
         update(
             Status(
-                mediaSessionId = entry["mediaSessionId"]?.jsonPrimitive?.longOrNull ?: status.mediaSessionId,
+                mediaSessionId = mediaSessionId,
                 state = state,
                 idleReason = entry["idleReason"]?.jsonPrimitive?.content,
                 atMs = number("currentTime")?.let { (it * 1000).toLong() } ?: positionMs,
@@ -297,6 +303,8 @@ class CastSession(
                     ?: status.durationMs,
                 activeTracks = (entry["activeTrackIds"] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.longOrNull?.toInt() } ?: status.activeTracks,
+                contentId = media?.get("contentId")?.jsonPrimitive?.content
+                    ?: status.contentId.takeIf { mediaSessionId == status.mediaSessionId },
             ),
         )
     }

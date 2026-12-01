@@ -24,7 +24,7 @@ class CastServer(private val host: InetAddress, port: Int = 0) : AutoCloseable {
     class Source(val length: Long, val contentType: String, val open: (from: Long) -> InputStream)
 
     private val socket = ServerSocket(port, 16, host)
-    private val served = ConcurrentHashMap<String, Source>()
+    private val served = ConcurrentHashMap<String, () -> Source?>()
     private val random = SecureRandom()
 
     /** The port it listens on. */
@@ -40,15 +40,20 @@ class CastServer(private val host: InetAddress, port: Int = 0) : AutoCloseable {
     }
 
     /** Offers [source]; its address. */
-    fun serve(source: Source): String {
+    fun serve(source: Source): String = serve("") { source }
+
+    /** Offers a [source] snapshot at each request, with a file [name] if the receiver needs one. */
+    fun serve(name: String, source: () -> Source?): String {
+        require('/' !in name && '?' !in name && '#' !in name)
         val token = ByteArray(12).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-        served[token] = source
-        return URI("http", null, host.hostAddress.substringBefore('%'), port, "/v/$token", null, null).toASCIIString()
+        val path = if (name.isEmpty()) "/v/$token" else "/v/$token/$name"
+        served[path] = source
+        return URI("http", null, host.hostAddress.substringBefore('%'), port, path, null, null).toASCIIString()
     }
 
     /** No longer offers what is at [url]. */
     fun forget(url: String) {
-        served.remove(url.substringAfterLast('/'))
+        served.remove(URI.create(url).path)
     }
 
     override fun close() {
@@ -100,11 +105,11 @@ class CastServer(private val host: InetAddress, port: Int = 0) : AutoCloseable {
     /** Answers [request]; whether the connection may carry another. */
     private fun respond(request: Request, out: OutputStream): Boolean {
         val keepAlive = request.headers["connection"]?.equals("close", ignoreCase = true) != true
-        val source = request.path.takeIf { it.startsWith("/v/") }?.let { served[it.removePrefix("/v/")] }
         if (request.method == "OPTIONS") {
             head(out, 204, "No Content", emptyMap(), 0)
             return keepAlive
         }
+        val source = served[request.path.substringBefore('?')]?.invoke()
         if (source == null || (request.method != "GET" && request.method != "HEAD")) {
             head(out, 404, "Not Found", emptyMap(), 0)
             return keepAlive
@@ -118,6 +123,7 @@ class CastServer(private val host: InetAddress, port: Int = 0) : AutoCloseable {
         val (from, to) = range ?: (0L to total - 1)
         val length = to - from + 1
         val headers = mutableMapOf("Content-Type" to source.contentType)
+        if (source.contentType == "application/vnd.apple.mpegurl") headers["Cache-Control"] = "no-store"
         if (range != null) headers["Content-Range"] = "bytes $from-$to/$total"
         if (range != null) head(out, 206, "Partial Content", headers, length) else head(out, 200, "OK", headers, length)
         if (request.method == "GET") {

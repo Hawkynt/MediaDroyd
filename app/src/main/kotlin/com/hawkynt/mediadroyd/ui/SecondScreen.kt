@@ -21,18 +21,18 @@ import com.hawkynt.mediadroyd.player.PlayerPanel
 
 /**
  * The external display a video can be sent to — HDMI, a USB-C dock, a wireless display — or null.
- * Follows displays as they are attached and removed.
+ * With [casting], follows the display streaming to a Chromecast instead.
  */
 @Composable
-fun rememberExternalDisplay(): Display? {
+fun rememberExternalDisplay(casting: Boolean = false): Display? {
     val context = LocalContext.current
     val displays = remember { context.getSystemService(DisplayManager::class.java) }
-    var display by remember { mutableStateOf(displays.presentationDisplay()) }
-    DisposableEffect(displays) {
+    var display by remember(casting) { mutableStateOf(displays.presentationDisplay(casting)) }
+    DisposableEffect(displays, casting) {
         val listener = object : DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) { display = displays.presentationDisplay() }
-            override fun onDisplayRemoved(displayId: Int) { display = displays.presentationDisplay() }
-            override fun onDisplayChanged(displayId: Int) { display = displays.presentationDisplay() }
+            override fun onDisplayAdded(displayId: Int) { display = displays.presentationDisplay(casting) }
+            override fun onDisplayRemoved(displayId: Int) { display = displays.presentationDisplay(casting) }
+            override fun onDisplayChanged(displayId: Int) { display = displays.presentationDisplay(casting) }
         }
         displays.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
         onDispose { displays.unregisterDisplayListener(listener) }
@@ -40,8 +40,9 @@ fun rememberExternalDisplay(): Display? {
     return display
 }
 
-private fun DisplayManager.presentationDisplay(): Display? =
-    getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
+private fun DisplayManager.presentationDisplay(casting: Boolean): Display? =
+    getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+        .firstOrNull { it.name.startsWith(com.hawkynt.mediadroyd.player.CastPictureEncoder.DISPLAY_PREFIX) == casting }
 
 /** Google Home's 1080p Cast presentation is exposed as 60 Hz while its encoder samples at 30000/1001 fps. */
 internal val Display.castStreamLimitHz: Float?
