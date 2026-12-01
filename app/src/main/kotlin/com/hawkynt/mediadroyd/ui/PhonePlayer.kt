@@ -1445,6 +1445,10 @@ fun PhonePlayer(
                     // While the picture is on the other screen the phone's surface would keep showing the
                     // last frame it got; it is hidden so the phone stays black behind the controls.
                     val elsewhere = castControls != null || presentation?.isShowing == true
+                    if (castControls != null && routedTo[0] === panel.surfaceView && routedTo[0] != null) {
+                        filterStage[0]?.setOutput(null)
+                        routedTo[0] = null
+                    }
                     panel.showPicture(!elsewhere)
                     if (!elsewhere) panel.applyVideoLook(state.fit, zoom, pan, panel.drift(), warpShown)
                     panel.showShape(engine.videoFormat)
