@@ -13,6 +13,7 @@ import com.hawkynt.mediadroyd.cast.CastSession
 import com.hawkynt.mediadroyd.cast.WebVtt
 import com.hawkynt.mediadroyd.engine.HandoverEngine
 import com.hawkynt.mediadroyd.engine.PlaybackEngine
+import com.hawkynt.mediadroyd.engine.PlaybackState
 import com.hawkynt.mediadroyd.engine.cast.CastPlaybackEngine
 import com.hawkynt.mediadroyd.library.FsFile
 import com.hawkynt.mediadroyd.library.LocalFile
@@ -27,6 +28,7 @@ import java.net.Inet4Address
  * where it stood; [stop] hands it back to the phone's own [local] engine where the TV stood. While casting, a
  * partial wake lock keeps the phone's processor awake with its screen off, so the skips of intros and credits the
  * player sends stay on time. [files] finds a video or subtitle file by its location; [describe] names a video.
+ * A failed cast goes back to the phone and calls [onFailure] with the reason.
  */
 class PhoneCasting(
     private val context: Context,
@@ -34,6 +36,7 @@ class PhoneCasting(
     private val local: PlaybackEngine,
     private val files: (String) -> FsFile?,
     private val describe: (String) -> String?,
+    private val onFailure: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val wake = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -78,13 +81,20 @@ class PhoneCasting(
         )
         engine = cast
         device = target
+        cast.addListener(object : PlaybackEngine.Listener {
+            override fun onError(code: String) {
+                if (engine !== cast || cast.state != PlaybackState.IDLE) return
+                stop(resume = cast.playRequested)
+                onFailure(code)
+            }
+        })
         wake.acquire(WAKE_MS)
         handover.handTo(cast)
         return true
     }
 
-    /** Hands the video back to the phone, where the TV stood; the TV stops. */
-    fun stop() {
+    /** Hands the video back where the TV stood; [resume] also continues a failed cast that was meant to play. */
+    fun stop(resume: Boolean = false) {
         val cast = engine ?: return
         handover.handTo(local)
         cast.close()
@@ -93,6 +103,7 @@ class PhoneCasting(
         server = null
         device = null
         if (wake.isHeld) wake.release()
+        if (resume) local.play()
     }
 
     private fun fileOf(path: String): FsFile? =
