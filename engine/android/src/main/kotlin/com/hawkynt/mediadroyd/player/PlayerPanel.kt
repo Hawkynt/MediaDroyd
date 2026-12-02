@@ -5,8 +5,10 @@ import android.view.LayoutInflater
 import android.view.SurfaceView
 import android.view.View
 import androidx.annotation.OptIn
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.TimeBar
 import com.hawkynt.mediadroyd.engine.android.R
@@ -20,6 +22,8 @@ import com.hawkynt.mediadroyd.engine.android.R
  */
 @OptIn(UnstableApi::class)
 class PlayerPanel private constructor(private val view: PlayerView) {
+    private val controller = view.findViewById<PlayerControlView>(androidx.media3.ui.R.id.exo_controller)
+    private var controlsOverride: Player? = null
 
     /** The view to put on screen. */
     val root: View get() = view
@@ -30,9 +34,11 @@ class PlayerPanel private constructor(private val view: PlayerView) {
     /** The display the panel shows on, null before it is attached. */
     val display: android.view.Display? get() = view.display
 
-    /** Shows [engine]'s pictures and, through [queue], its controls (the engine itself without a queue); none: null. */
-    fun show(engine: AndroidPlaybackEngine?, queue: PlaybackQueue? = null) {
+    /** Shows [engine]'s pictures and its controls through [queue], or [instead] while a Cast receiver is playing. */
+    fun show(engine: AndroidPlaybackEngine?, queue: PlaybackQueue? = null, instead: Player? = null) {
+        controlsOverride = instead
         view.player = queue?.player ?: engine?.exo
+        bindControls()
     }
 
     /** Whether Media3's controls may show at all (not in picture in picture). */
@@ -40,7 +46,12 @@ class PlayerPanel private constructor(private val view: PlayerView) {
         get() = view.useController
         set(value) {
             view.useController = value
+            bindControls()
         }
+
+    private fun bindControls() {
+        controller?.player = if (view.useController) controlsOverride ?: view.player else null
+    }
 
     fun showControls() = view.showController()
 
@@ -57,7 +68,7 @@ class PlayerPanel private constructor(private val view: PlayerView) {
         onHoldForward: (holding: Boolean) -> Unit,
         onHoldBack: (holding: Boolean) -> Unit,
     ) {
-        view.useController = true
+        controlsEnabled = true
         view.controllerAutoShow = false
         view.controllerShowTimeoutMs = timeoutMs
         view.controllerHideOnTouch = true

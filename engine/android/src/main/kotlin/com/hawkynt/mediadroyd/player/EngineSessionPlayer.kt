@@ -12,7 +12,7 @@ import com.hawkynt.mediadroyd.engine.PlaybackEngine
 import com.hawkynt.mediadroyd.engine.PlaybackState
 
 /**
- * Any [engine] as Media3's media controls see a player — the system's media session, the notification and the lock
+ * Any [engine] as Media3's controls see a player — the phone's player panel, the media session, notification and lock
  * screen — for what plays without an ExoPlayer of its own: a Chromecast (README "Screens and TV"). The file playing
  * as one item titled [title] / [subtitle]; play, pause and seeks go to the engine, Next and Previous to [onNext] and
  * [onPrevious] (Next only while [hasNext]); the controls refresh as the engine tells what changed. On the main thread.
@@ -60,6 +60,7 @@ class EngineSessionPlayer(
         val item = MediaItemData.Builder("playing")
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title()).setArtist(subtitle()).build())
             .setDurationUs(if (durationMs > 0) durationMs * 1000 else androidx.media3.common.C.TIME_UNSET)
+            .setIsSeekable(durationMs > 0)
             .build()
         return State.Builder()
             .setAvailableCommands(commands)

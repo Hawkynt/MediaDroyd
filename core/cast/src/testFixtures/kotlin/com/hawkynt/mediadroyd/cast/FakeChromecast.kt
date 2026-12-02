@@ -22,6 +22,7 @@ class FakeChromecast(
     private val clock: () -> Long = System::nanoTime,
     @Volatile var durationS: Double = 3600.5,
     val unreadable: Set<String> = emptySet(),
+    localAddress: java.net.InetAddress = java.net.InetAddress.getLoopbackAddress(),
 ) : AutoCloseable {
     private val down = BytePipe()
     private val up = BytePipe()
@@ -34,7 +35,7 @@ class FakeChromecast(
      * The other end of the fake, for CastSession. Closed by the session, only its own side closes — what it wrote
      * last still reaches the fake, as over a real connection.
      */
-    val link = CastSession.Link(toSession, fromSession) {
+    val link = CastSession.Link(toSession, fromSession, localAddress) {
         runCatching { fromSession.close() }
         runCatching { toSession.close() }
     }
@@ -53,6 +54,7 @@ class FakeChromecast(
 
     // Nothing loaded yet: a receiver then reports no media session at all.
     @Volatile var loaded = false
+    @Volatile var ignoreLoads = false
     @Volatile private var baseS = 0.0
     @Volatile private var baseNanos = 0L
     @Volatile private var lastTo = "sender"
@@ -94,7 +96,7 @@ class FakeChromecast(
                     launched = true
                     receiverStatus(m.source, id)
                 }
-                "LOAD" -> load(m.source, id, json)
+                "LOAD" -> if (!ignoreLoads) load(m.source, id, json)
                 "PAUSE" -> {
                     turn("PAUSED")
                     mediaStatus(m.source, id)

@@ -272,6 +272,7 @@ fun PhonePlayer(
     // The engine the screens hold: the phone's own, or a Chromecast's once the video is cast (README "Screens and TV").
     val handover = remember { com.hawkynt.mediadroyd.engine.HandoverEngine(engine) }
     val castDevices = remember { com.hawkynt.mediadroyd.player.CastDevices(context) }
+    var castingTo by remember { mutableStateOf<com.hawkynt.mediadroyd.player.CastDevices.Device?>(null) }
     val casting = remember {
         com.hawkynt.mediadroyd.player.PhoneCasting(
             context,
@@ -279,10 +280,21 @@ fun PhonePlayer(
             engine,
             files = { com.hawkynt.mediadroyd.data.SourceAccess.resolve(context, it) },
             describe = { path -> queue.firstOrNull { it.videoPath == path }?.title },
+            onFailure = { code ->
+                castingTo = null
+                android.util.Log.w("MediaDroydCast", code)
+                val reason = when (code) {
+                    "cast:load" -> "The Chromecast couldn't play this file."
+                    "cast:unreachable" -> "Couldn't connect to the Chromecast."
+                    "cast:unreadable" -> "Couldn't open this file for the Chromecast."
+                    "cast:timeout" -> "The Chromecast didn't start playback."
+                    "cast:encode" -> "This phone couldn't stream the processed picture."
+                    else -> "The Chromecast connection ended."
+                }
+                android.widget.Toast.makeText(context, reason, android.widget.Toast.LENGTH_LONG).show()
+            },
         )
     }
-    // The Chromecast playing, or null; and whether the list of them is open.
-    var castingTo by remember { mutableStateOf<com.hawkynt.mediadroyd.player.CastDevices.Device?>(null) }
     var choosingCast by remember { mutableStateOf(false) }
     val castList by castDevices.devices.collectAsState()
     DisposableEffect(castDevices) {
@@ -300,9 +312,8 @@ fun PhonePlayer(
     // Every frame equally long on screen: the film's rate times the chosen speed decides the display mode (TV boxes,
     // "Match the refresh rate") and the small speed change of Even frames, together (see PlaybackMath.evenPlayback).
     val displayActivity = remember(context) { context.findActivity() }
-    var judderFactor by remember { mutableFloatStateOf(1f) }
-    // False while no even rate is within reach (see PlaybackMath.smoothedWhenUneven).
-    var evenReachable by remember { mutableStateOf(true) }
+    var cadence by remember { mutableStateOf(PlaybackMath.EvenPlan(0f, 1f)) }
+    val judderFactor = cadence.speedFactor
     DisposableEffect(engine) {
         onDispose {
             displayActivity?.window?.let { it.attributes = it.attributes.apply { preferredDisplayModeId = 0 } }
@@ -318,6 +329,8 @@ fun PhonePlayer(
     // The routing of the picture (see routeVideo), asked at once when a decoder starts: FFmpeg's must reach the
     // filters' stage before its first pictures, or they go through the slow window path, late, and are dropped.
     val routeAtOnce = remember { arrayOfNulls<() -> Unit>(1) }
+    val filterStage = remember { arrayOfNulls<com.hawkynt.mediadroyd.player.VideoFilterStage>(1) }
+    val routedTo = remember { arrayOfNulls<android.view.SurfaceView>(1) }
     DisposableEffect(engine) {
         val listener = object : PlaybackEngine.Listener {
             override fun onFirstFrame() {
@@ -387,29 +400,38 @@ fun PhonePlayer(
 
     val index = session.index
     val speed = state.speed
+    val externalDisplay = rememberExternalDisplay()
+    var onSecondScreen by remember { mutableStateOf(false) }
+    // Counts the presentations the system took down by itself, so the film goes back out on a fresh one.
+    var presentationsLost by remember { mutableIntStateOf(0) }
+    var presentation by remember { mutableStateOf<VideoPresentation?>(null) }
+    val renderedDisplay = castingTo?.let { casting.renderedDisplay }
+    val directCast = castingTo != null && renderedDisplay == null
+    val presentedOn = presentation?.takeIf { it.isShowing }?.display
     // How far the screen and the media clock really are from what they say (ClockDrift), measured on as playback runs.
-    val clockDrift = remember(engine) { com.hawkynt.mediadroyd.player.ClockDrift() }
-    // Looks at the media clock a steady quarter second apart, across the rounds below.
-    var nextLook by remember(engine) { mutableLongStateOf(0L) }
-    // Checked again when the speed changes and every few seconds: a new video, a switched mode, a second screen.
-    LaunchedEffect(engine, speed) {
+    val clockDrift = remember(engine, presentedOn?.displayId, castingTo) { com.hawkynt.mediadroyd.player.ClockDrift() }
+    LaunchedEffect(engine, speed, presentedOn?.displayId, castingTo) {
+        // The direct Cast receiver sets its own playback cadence.
+        if (directCast) {
+            cadence = PlaybackMath.EvenPlan(0f, 1f)
+            return@LaunchedEffect
+        }
+        var nextLook = 0L
         while (true) {
-            // Cast, the Chromecast times every frame itself: nothing of this screen's to even out.
-            if (castingTo != null) {
-                judderFactor = 1f
-                evenReachable = true
-                delay(3000)
-                continue
-            }
-            // The film's rate as the screen really sees it: a lock to the nominal refresh alone still slips a refresh
-            // every few seconds where the panel or the sound's clock runs a little off (judder all the same).
-            val frameRate = PlaybackMath.standardFrameRate(engine.frameRate) * clockDrift.ratio
+            // Choreographer samples the default display. For a presentation, correct only the measured media clock.
+            val drift = if (presentedOn == null) clockDrift.ratio else clockDrift.skew
+            val frameRate = PlaybackMath.standardFrameRate(engine.frameRate) * drift
             val window = displayActivity?.window
-            val display = window?.decorView?.display
-            val onOtherScreen = PlayerWindow.displayRefreshHz
-            val current = onOtherScreen ?: display?.mode?.refreshRate ?: display?.refreshRate ?: 0f
-            val sameSize = display?.supportedModes.orEmpty().filter {
-                it.physicalWidth == display?.mode?.physicalWidth && it.physicalHeight == display.mode.physicalHeight
+            val display = presentedOn ?: window?.decorView?.display
+            val mode = display?.mode
+            val current = mode?.refreshRate ?: 0f
+            val canSwitch = settings.matchRefreshRate && presentedOn == null
+            val sameSize = if (canSwitch && mode != null) {
+                display.supportedModes.filter {
+                    it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight
+                }
+            } else {
+                emptyList()
             }
             val direction = runCatching { PlaybackMath.JudderDirection.valueOf(settings.judderDirection) }
                 .getOrDefault(PlaybackMath.JudderDirection.NEAREST)
@@ -418,20 +440,25 @@ fun PhonePlayer(
                 speed,
                 sameSize.map { it.refreshRate },
                 current,
-                canSwitch = settings.matchRefreshRate && onOtherScreen == null,
+                canSwitch = canSwitch,
                 maxChange = settings.judderLimitPercent / 100f,
                 direction = direction,
+                transportLimitHz = if (renderedDisplay != null) castingTo?.pictureProfile?.fps?.toFloat()
+                    else presentedOn?.castStreamLimitHz,
             )
-            if (window != null && settings.matchRefreshRate && onOtherScreen == null && plan.refreshHz != current) {
+            if (window != null && canSwitch && plan.refreshHz != current) {
                 sameSize.firstOrNull { it.refreshRate == plan.refreshHz }?.let { mode ->
                     window.attributes = window.attributes.apply { preferredDisplayModeId = mode.modeId }
                 }
             }
             // Not for every last hair the measurement moves: each change of speed is handed to the sound.
-            if (kotlin.math.abs(plan.speedFactor / judderFactor - 1f) > SPEED_STEADY) judderFactor = plan.speedFactor
-            evenReachable = plan.even
-            // Three seconds of the screen's vsyncs and the media clock's position, for the next round — while it
-            // plays, from the platform's vsyncs, not Compose's frame clock, which would then never be idle.
+            val factor = cadence.speedFactor
+            cadence = if (kotlin.math.abs(plan.speedFactor / factor - 1f) > SPEED_STEADY) {
+                plan
+            } else {
+                plan.copy(speedFactor = factor)
+            }
+            // Collect the media clock's position and, on the phone, its vsyncs for the next round.
             val until = System.nanoTime() + 3_000_000_000L
             while (System.nanoTime() < until) {
                 if (!engine.isPlaying) {
@@ -439,12 +466,13 @@ fun PhonePlayer(
                     delay(250)
                     continue
                 }
-                val frameNs = nextVsync()
-                clockDrift.frame(frameNs, current)
+                val frameNs = if (presentedOn == null) nextVsync() else System.nanoTime()
+                if (presentedOn == null) clockDrift.frame(frameNs, current)
                 if (frameNs >= nextLook) {
                     clockDrift.position(System.nanoTime(), engine.positionMs, engine.speed, playing = true)
                     nextLook = frameNs + 250_000_000L
                 }
+                if (presentedOn != null) delay(250)
             }
         }
     }
@@ -520,11 +548,11 @@ fun PhonePlayer(
     fun startHold(forward: Boolean) {
         holdJob?.cancel()
         val startedAt = android.os.SystemClock.uptimeMillis()
-        var target = engine.positionMs
+        var target = handover.positionMs
         holdJob = holdScope.launch {
             while (true) {
                 val step = PlaybackMath.holdStepMs(android.os.SystemClock.uptimeMillis() - startedAt)
-                val end = engine.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
+                val end = handover.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
                 target = (target + if (forward) step else -step).coerceIn(0L, end)
                 holdTarget = target
                 show((if (forward) "» " else "« ") + clock(target))
@@ -536,7 +564,7 @@ fun PhonePlayer(
     fun endHold() {
         holdJob?.cancel()
         holdJob = null
-        holdTarget?.let { engine.seekTo(it) }
+        holdTarget?.let { handover.seekTo(it) }
         holdTarget = null
     }
     // Seek-bar thumbnails: the finger on the bar, and the current video's pictures, opened once per video.
@@ -548,11 +576,6 @@ fun PhonePlayer(
 
     // The file's own chapters (Chapters), marked on the time bar.
     val chapters = session.chapters
-    val externalDisplay = rememberExternalDisplay()
-    var onSecondScreen by remember { mutableStateOf(false) }
-    // Counts the presentations the system took down by itself, so the film goes back out on a fresh one.
-    var presentationsLost by remember { mutableIntStateOf(0) }
-    var presentation by remember { mutableStateOf<VideoPresentation?>(null) }
     DisposableEffect(engine) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         val listener = object : PlaybackEngine.Listener {
@@ -641,10 +664,8 @@ fun PhonePlayer(
             askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    DisposableEffect(queuePlayer, castingTo) {
-        // Cast, the controls follow the Chromecast (EngineSessionPlayer over the engine handed to), and the app stays
-        // alive with the phone locked: playback goes on on the TV, the skips with it.
-        val castControls = castingTo?.let {
+    val castControls = remember(directCast) {
+        if (directCast) {
             com.hawkynt.mediadroyd.player.EngineSessionPlayer(
                 handover,
                 title = { session.current.title },
@@ -653,7 +674,10 @@ fun PhonePlayer(
                 onNext = { session.next() },
                 onPrevious = { session.previous() },
             )
-        }
+        } else null
+    }
+    DisposableEffect(queuePlayer, castControls) {
+        // The panel and the system session share the controls for the active Cast receiver.
         if (castControls != null) com.hawkynt.mediadroyd.player.PlaybackService.start(context)
         val controls = queuePlayer.publish(
             context,
@@ -815,14 +839,31 @@ fun PhonePlayer(
     // The video on the external display while the phone keeps the controls; back to the phone when switched off or
     // while the display is away. The choice itself stays for the whole queue: a wireless display that drops out for a
     // moment as the next video starts (Smart View reconnecting) gets the film back as soon as it is there again.
-    DisposableEffect(onSecondScreen, externalDisplay?.displayId, presentationsLost) {
-        val display = externalDisplay
-        if (onSecondScreen && display != null) {
+    val presentationTarget = renderedDisplay ?: externalDisplay?.takeIf { onSecondScreen && castingTo == null }
+    fun releasePresentation() {
+        val shown = presentation ?: return
+        if (routedTo[0] != null && routedTo[0] === shown.playerView.surfaceView) {
+            filterStage[0]?.setOutput(null)
+            routedTo[0] = null
+        }
+        val output = engine.videoOutput as? AndroidPlaybackEngine.SurfaceViewOutput
+        if (output?.view === shown.playerView.surfaceView) engine.videoOutput = null
+        shown.release()
+        presentation = null
+        playerView?.showPicture(true)
+    }
+
+    DisposableEffect(presentationTarget?.displayId, presentationsLost) {
+        val display = presentationTarget
+        if (display != null) {
             presentation = VideoPresentation(context, display, engine).also {
                 val shownAt = android.os.SystemClock.uptimeMillis()
                 // One taken down at once again is not a passing dropout: the film comes back here for good.
                 it.onLost = {
-                    if (android.os.SystemClock.uptimeMillis() - shownAt < LOST_AT_ONCE_MS) {
+                    if (renderedDisplay != null) {
+                        casting.stop()
+                        castingTo = null
+                    } else if (android.os.SystemClock.uptimeMillis() - shownAt < LOST_AT_ONCE_MS) {
                         onSecondScreen = false
                     } else {
                         presentationsLost++
@@ -831,31 +872,24 @@ fun PhonePlayer(
                 it.show()
                 attachSubtitles(it.playerView)
             }
+            if (renderedDisplay != null) casting.releaseRenderedPicture = ::releasePresentation
             darkPhone.secondScreen(true)
             PlayerWindow.elsewhere = true
-            PlayerWindow.displayRefreshHz = display.refreshRate
             com.hawkynt.mediadroyd.player.PlaybackService.start(context)
         }
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             runCatching { pipActivity?.setPictureInPictureParams(PlayerWindow.params()) }
         }
         onDispose {
+            if (renderedDisplay != null) casting.releaseRenderedPicture = null
             darkPhone.secondScreenGone()
             phoneDark = false
-            PlayerWindow.displayRefreshHz = null
             if (PlayerWindow.elsewhere) com.hawkynt.mediadroyd.player.PlaybackService.stop(context)
             PlayerWindow.elsewhere = false
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 runCatching { pipActivity?.setPictureInPictureParams(PlayerWindow.params()) }
             }
-            presentation?.let {
-                it.release()
-                presentation = null
-                // The phone's view takes the picture back.
-                playerView?.showPicture(true)
-                playerView?.show(null)
-                playerView?.show(engine, queuePlayer)
-            }
+            releasePresentation()
         }
     }
 
@@ -932,10 +966,7 @@ fun PhonePlayer(
 
     // The video's own picture correction, with the brightness swipe's gamma on top once past the maximum; every frame
     // on screen for its own time where the screen cannot show the film's rate evenly (PlaybackMath.smoothedWhenUneven).
-    val shownPicture = com.hawkynt.mediadroyd.player.PlaybackMath.smoothedWhenUneven(
-        picture,
-        com.hawkynt.mediadroyd.player.PlaybackMath.EvenPlan(0f, judderFactor, evenReachable),
-    ).copy(gamma = picture.gamma * gammaBoost).let {
+    val shownPicture = PlaybackMath.smoothedWhenUneven(picture, cadence).copy(gamma = picture.gamma * gammaBoost).let {
         // A neural upscaler saved for a video plays as Standard where this device has not passed its test.
         val neuralSaved = it.upscaler == com.hawkynt.mediadroyd.player.PictureAdjustment.Upscaler.NEURAL
         val rifeSaved = it.interpolation.isNeural
@@ -958,8 +989,6 @@ fun PhonePlayer(
     // HDR on a screen without HDR, which the stage tone-maps — HDR on a screen that shows it goes to the screen as it
     // is, unfiltered — and it draws into the view that shows the picture, on the phone or the second screen;
     // otherwise the player draws straight into that view.
-    val filterStage = remember { arrayOfNulls<com.hawkynt.mediadroyd.player.VideoFilterStage>(1) }
-    val routedTo = remember { arrayOfNulls<android.view.SurfaceView>(1) }
     // A SurfaceView's surface goes when the view leaves the screen and comes anew: the stage lets go of it before
     // it is destroyed (setOutput returns once it has), and the picture is routed again into the new one.
     val watchedViews = remember { java.util.WeakHashMap<android.view.SurfaceView, Unit>() }
@@ -985,7 +1014,7 @@ fun PhonePlayer(
     }
     fun routeVideo() {
         // The demo library's videos never play: no stage, no routing.
-        if (demo) return
+        if (demo || directCast) return
         val target = (presentation?.takeIf { it.isShowing }?.playerView ?: playerView)?.surfaceView
         target?.let { watch(it) }
         val format = engine.videoFormat
@@ -1047,6 +1076,8 @@ fun PhonePlayer(
                 null
             }
             active.filters = shownPicture
+            active.outputPeriodNs = cadence.refreshHz.takeIf { presentedOn != null && it > 0f }
+                ?.let { (1_000_000_000.0 / it).toLong() }
             active.warp = bend
             active.hdr = transfer.takeIf { toneMapped }
             active.sourceBits = format?.bitDepth ?: 8
@@ -1057,12 +1088,17 @@ fun PhonePlayer(
                 engine.videoOutput = AndroidPlaybackEngine.SurfaceOutput(active.inputSurface)
                 engine.planesTo(active)
                 // Taken on a later round when the view's surface is not free yet.
-                if (active.setOutput(target!!.holder.surface)) routedTo[0] = target
+                if (active.setOutput(target.holder.surface)) routedTo[0] = target
             }
-        } else if (routedTo[0] != null) {
-            stage.setOutput(null)
-            routedTo[0] = null
-            target?.let { engine.videoOutput = AndroidPlaybackEngine.SurfaceViewOutput(it) }
+        } else {
+            if (routedTo[0] != null) {
+                stage.setOutput(null)
+                routedTo[0] = null
+            }
+            val output = engine.videoOutput as? AndroidPlaybackEngine.SurfaceViewOutput
+            if (target != null && target.holder.surface.isValid && output?.view !== target) {
+                engine.videoOutput = AndroidPlaybackEngine.SurfaceViewOutput(target)
+            }
         }
         // Only a picture drawn by the stage is cropped, or panoramic.
         cropShare = if (routedTo[0] != null) stage.cropShare else 1f to 1f
@@ -1329,7 +1365,7 @@ fun PhonePlayer(
                 },
                 screenWidth = mode?.physicalWidth ?: 0,
                 screenHeight = mode?.physicalHeight ?: 0,
-                refreshHz = mode?.refreshRate ?: 0f,
+                refreshHz = if (presentedOn != null) cadence.refreshHz else mode?.refreshRate ?: 0f,
                 loudnessDb = settings.loudness + loudnessBoostDb,
                 nightMode = nightMode,
                 evenLoudness = settings.evenLoudness,
@@ -1373,16 +1409,22 @@ fun PhonePlayer(
                     title = { Text(castingTo?.let { "Playing on ${it.name}" } ?: "Play on a TV") },
                     text = {
                         androidx.compose.foundation.layout.Column {
-                            if (castingTo == null && !casting.canCast(path)) {
-                                Text("A Chromecast cannot play this file's format; it stays on this phone.")
-                            } else if (castingTo == null) {
+                            if (castingTo == null) {
                                 for (device in castList) {
                                     TextButton(
                                         onClick = {
                                             choosingCast = false
-                                            castingTo = device.takeIf { casting.castTo(it) }
+                                            casting.castTo(device)
+                                            castingTo = casting.device
                                         },
                                     ) { Text(device.name) }
+                                    if (casting.canCast(path)) {
+                                        TextButton(onClick = {
+                                            choosingCast = false
+                                            casting.castTo(device, originalFile = true)
+                                            castingTo = casting.device
+                                        }) { Text("Play original file on ${device.name}") }
+                                    }
                                 }
                             }
                         }
@@ -1407,7 +1449,7 @@ fun PhonePlayer(
             AndroidView(
                 factory = { androidContext ->
                     PlayerPanel.inflate(androidContext).apply {
-                        show(engine, queuePlayer)
+                        show(engine, queuePlayer, instead = castControls)
                         // Start on the bare picture; a tap shows the controls, inactivity hides them.
                         setUpControls(
                             ControlsTimeoutMs,
@@ -1423,10 +1465,15 @@ fun PhonePlayer(
                 },
                 update = { view ->
                     val panel = playerView ?: return@AndroidView
+                    panel.show(engine, queuePlayer, instead = castControls)
                     panel.applySubtitleLook(engine, state.subtitleLook)
                     // While the picture is on the other screen the phone's surface would keep showing the
                     // last frame it got; it is hidden so the phone stays black behind the controls.
-                    val elsewhere = presentation?.isShowing == true
+                    val elsewhere = castControls != null || presentation?.isShowing == true
+                    if (castControls != null && routedTo[0] === panel.surfaceView && routedTo[0] != null) {
+                        filterStage[0]?.setOutput(null)
+                        routedTo[0] = null
+                    }
                     panel.showPicture(!elsewhere)
                     if (!elsewhere) panel.applyVideoLook(state.fit, zoom, pan, panel.drift(), warpShown)
                     panel.showShape(engine.videoFormat)
@@ -1460,7 +1507,7 @@ fun PhonePlayer(
                             onTap = { playerView?.showControls() },
                             onDoubleTap = { side ->
                                 val forward = side == Side.RIGHT
-                                engine.seekTo(PlaybackMath.seekBy(engine.positionMs, engine.durationMs, forward))
+                                handover.seekTo(PlaybackMath.seekBy(handover.positionMs, handover.durationMs, forward))
                                 show(if (forward) "+15 s" else "−15 s")
                             },
                             onSwipe = ::swipe,
@@ -1478,7 +1525,7 @@ fun PhonePlayer(
                 )
             }
             scrub?.takeIf { controlsVisible && !inPip }?.let {
-                SeekPreviewCard(it, engine.durationMs, seekPreviews, clock(it.positionMs))
+                SeekPreviewCard(it, handover.durationMs, seekPreviews, clock(it.positionMs))
             }
             // When the film will be over on the clock, on the free right end of Media3's time row.
             if (controlsVisible && !inPip) {
@@ -1487,9 +1534,9 @@ fun PhonePlayer(
                     while (true) {
                         endsAt = PlaybackMath.endsAtMs(
                             System.currentTimeMillis(),
-                            engine.positionMs,
-                            engine.durationMs,
-                            engine.speed,
+                            handover.positionMs,
+                            handover.durationMs,
+                            handover.speed,
                         )
                         delay(1000)
                     }
@@ -1784,7 +1831,7 @@ fun PhonePlayer(
                             },
                             onDoubleTap = { side ->
                                 val forward = side == Side.RIGHT
-                                engine.seekTo(PlaybackMath.seekBy(engine.positionMs, engine.durationMs, forward))
+                                handover.seekTo(PlaybackMath.seekBy(handover.positionMs, handover.durationMs, forward))
                                 show(if (forward) "+15 s" else "−15 s")
                             },
                             onSwipe = ::swipe,

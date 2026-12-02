@@ -8,6 +8,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.URI
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 
@@ -15,16 +16,15 @@ import java.util.concurrent.ConcurrentHashMap
  * The little web server a Chromecast fetches what it plays from: each video (and each subtitle file) [serve]d under
  * a path nobody can guess, as it is — no re-encoding —, a byte range at a time as the receiver's player seeks
  * (HTTP/1.1 Range, RFC 9110 §14), open to that player's requests from another origin (CORS). Listens on [port] (any
- * free one where 0) on every interface; the addresses it hands out name [host], the address the Chromecast reaches
- * the phone by on the home network.
+ * free one where 0) on [host], the address the Chromecast reaches the sender by on the home network.
  */
-class CastServer(private val host: String, port: Int = 0) : AutoCloseable {
+class CastServer(private val host: InetAddress, port: Int = 0) : AutoCloseable {
 
     /** Something to serve: its [length] in bytes, its MIME [contentType], and how to read it from an offset on. */
     class Source(val length: Long, val contentType: String, val open: (from: Long) -> InputStream)
 
-    private val socket = ServerSocket(port, 16, InetAddress.getByName("0.0.0.0"))
-    private val served = ConcurrentHashMap<String, Source>()
+    private val socket = ServerSocket(port, 16, host)
+    private val served = ConcurrentHashMap<String, () -> Source?>()
     private val random = SecureRandom()
 
     /** The port it listens on. */
@@ -40,15 +40,20 @@ class CastServer(private val host: String, port: Int = 0) : AutoCloseable {
     }
 
     /** Offers [source]; its address. */
-    fun serve(source: Source): String {
+    fun serve(source: Source): String = serve("") { source }
+
+    /** Offers a [source] snapshot at each request, with a file [name] if the receiver needs one. */
+    fun serve(name: String, source: () -> Source?): String {
+        require('/' !in name && '?' !in name && '#' !in name)
         val token = ByteArray(12).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-        served[token] = source
-        return "http://$host:$port/v/$token"
+        val path = if (name.isEmpty()) "/v/$token" else "/v/$token/$name"
+        served[path] = source
+        return URI("http", null, host.hostAddress.substringBefore('%'), port, path, null, null).toASCIIString()
     }
 
     /** No longer offers what is at [url]. */
     fun forget(url: String) {
-        served.remove(url.substringAfterLast('/'))
+        served.remove(URI.create(url).path)
     }
 
     override fun close() {
@@ -100,11 +105,11 @@ class CastServer(private val host: String, port: Int = 0) : AutoCloseable {
     /** Answers [request]; whether the connection may carry another. */
     private fun respond(request: Request, out: OutputStream): Boolean {
         val keepAlive = request.headers["connection"]?.equals("close", ignoreCase = true) != true
-        val source = request.path.takeIf { it.startsWith("/v/") }?.let { served[it.removePrefix("/v/")] }
         if (request.method == "OPTIONS") {
             head(out, 204, "No Content", emptyMap(), 0)
             return keepAlive
         }
+        val source = served[request.path.substringBefore('?')]?.invoke()
         if (source == null || (request.method != "GET" && request.method != "HEAD")) {
             head(out, 404, "Not Found", emptyMap(), 0)
             return keepAlive
@@ -118,6 +123,7 @@ class CastServer(private val host: String, port: Int = 0) : AutoCloseable {
         val (from, to) = range ?: (0L to total - 1)
         val length = to - from + 1
         val headers = mutableMapOf("Content-Type" to source.contentType)
+        if (source.contentType == "application/vnd.apple.mpegurl") headers["Cache-Control"] = "no-store"
         if (range != null) headers["Content-Range"] = "bytes $from-$to/$total"
         if (range != null) head(out, 206, "Partial Content", headers, length) else head(out, 200, "OK", headers, length)
         if (request.method == "GET") {

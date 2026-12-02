@@ -79,6 +79,20 @@ class CastSessionTest {
     }
 
     @Test
+    fun `a rendered stream starts behind its live edge at the encoded speed`() {
+        val (f, s) = start()
+        s.load(CastMedia("http://x/live.m3u8", "application/vnd.apple.mpegurl", live = true), 0, 1f, null)
+        val load = f.next("LOAD").second
+        val media = load["media"]!!.jsonObject
+        assertEquals("LIVE", media["streamType"]!!.jsonPrimitive.content)
+        assertEquals("-1", media["duration"]!!.jsonPrimitive.content)
+        assertEquals("FMP4", media["hlsSegmentFormat"]!!.jsonPrimitive.content)
+        assertEquals("FMP4", media["hlsVideoSegmentFormat"]!!.jsonPrimitive.content)
+        assertEquals(0.0, load["currentTime"]!!.jsonPrimitive.double, 0.0)
+        assertEquals(1.0, load["playbackRate"]!!.jsonPrimitive.double, 0.0)
+    }
+
+    @Test
     fun `the controls reach the media session the receiver named`() {
         val (f, s) = start()
         s.load(CastMedia("http://x/v", "video/mp4"), startMs = 0, speed = 1f, subtitle = null)

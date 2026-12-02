@@ -3,13 +3,23 @@ package com.hawkynt.mediadroyd.player
 import android.graphics.SurfaceTexture
 import android.os.Looper
 import android.view.Surface
+import android.view.View
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig
+import androidx.media3.ui.PlayerControlView
+import androidx.media3.ui.PlayerView
+import com.hawkynt.mediadroyd.engine.FakePlaybackEngine
+import com.hawkynt.mediadroyd.engine.HandoverEngine
 import com.hawkynt.mediadroyd.engine.MediaRequest
 import com.hawkynt.mediadroyd.engine.PlaybackEngine
 import com.hawkynt.mediadroyd.engine.PlaybackEngineContract
 import com.hawkynt.mediadroyd.engine.PlaybackTuning
 import com.hawkynt.mediadroyd.engine.VideoOutput
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
+import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -53,5 +63,52 @@ class AndroidEngineContractTest : PlaybackEngineContract() {
     override fun pass(engine: PlaybackEngine, ms: Long) {
         shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
         Thread.sleep(1)
+    }
+
+    @Test
+    fun `the phone's playback controls while casting drive the receiver alone`() {
+        val phone = newEngine() as AndroidPlaybackEngine
+        val tv = FakePlaybackEngine(length = 60_000)
+        val handover = HandoverEngine(phone)
+        handover.handTo(tv)
+        handover.open(MediaRequest("video.mp4", startMs = 20_000), autoPlay = false)
+        tv.advance(0)
+        val controls = EngineSessionPlayer(handover, { "Video" }, { null }, { false }, {}, {})
+        val panel = PlayerPanel.inflate(RuntimeEnvironment.getApplication())
+        val queue = PlaybackQueue(phone, { false }, {}, {})
+        try {
+            panel.show(phone, queue)
+            val playerView = panel.root as PlayerView
+            val localPlayer = playerView.player
+            panel.show(phone, queue, instead = controls)
+            assertSame(localPlayer, playerView.player)
+            val playPause = panel.root.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause)
+            playPause.performClick()
+            tv.advance(0)
+            assertFalse(phone.exo.playWhenReady)
+            assertTrue(tv.isPlaying)
+
+            val controller = panel.root.findViewById<PlayerControlView>(androidx.media3.ui.R.id.exo_controller)
+            val player = controller.player!!
+            assertTrue(player.isCurrentMediaItemSeekable)
+            player.seekTo(24_000)
+            tv.advance(0)
+            assertEquals(24_000L, tv.positionMs)
+            assertEquals(0L, phone.positionMs)
+
+            playPause.performClick()
+            tv.advance(0)
+            assertFalse(tv.isPlaying)
+
+            panel.controlsEnabled = false
+            panel.controlsEnabled = true
+            assertSame(controls, controller.player)
+            panel.show(phone, queue)
+            assertSame(localPlayer, controller.player)
+        } finally {
+            panel.show(null)
+            controls.detach()
+            handover.close()
+        }
     }
 }

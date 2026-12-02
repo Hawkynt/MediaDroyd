@@ -16,6 +16,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -35,8 +36,11 @@ class CastSession(
     private val heartbeatMs: Long = HEARTBEAT_MS,
 ) : AutoCloseable {
 
-    /** The device's two directions and how to close them. */
-    class Link(val input: InputStream, val output: OutputStream, val close: () -> Unit)
+    /** The connected socket's streams, its [localAddress], and how to close it. */
+    class Link(val input: InputStream, val output: OutputStream, val localAddress: InetAddress, val close: () -> Unit)
+
+    /** The sender address selected by the socket route to the receiver. */
+    val localAddress: InetAddress get() = link.localAddress
 
     /** The receiver's player. */
     enum class State { IDLE, LOADING, BUFFERING, PLAYING, PAUSED, CLOSED }
@@ -55,6 +59,7 @@ class CastSession(
         val rate: Float = 1f,
         val durationMs: Long? = null,
         val activeTracks: List<Int> = emptyList(),
+        val contentId: String? = null,
     )
 
     private val sender = "sender-" + java.util.UUID.randomUUID().toString().take(8)
@@ -108,14 +113,20 @@ class CastSession(
             putJsonObject("media") {
                 put("contentId", media.url)
                 put("contentUrl", media.url)
-                put("streamType", "BUFFERED")
+                put("streamType", if (media.live) "LIVE" else "BUFFERED")
                 put("contentType", media.contentType)
                 putJsonObject("metadata") {
                     put("metadataType", 0)
                     media.title?.let { put("title", it) }
                     media.subtitle?.let { put("subtitle", it) }
                 }
-                media.durationMs?.let { put("duration", it / 1000.0) }
+                if (media.live) {
+                    put("duration", -1)
+                    put("hlsSegmentFormat", "FMP4")
+                    put("hlsVideoSegmentFormat", "FMP4")
+                } else {
+                    media.durationMs?.let { put("duration", it / 1000.0) }
+                }
                 if (media.subtitles.isNotEmpty()) {
                     putJsonArray("tracks") {
                         for (track in media.subtitles) add(
@@ -165,6 +176,9 @@ class CastSession(
 
     /** Ends the video on the receiver; the receiver itself stays for the next. */
     fun stopMedia() = command("STOP") {}
+
+    /** Requests the receiver's current state and playhead. */
+    fun refreshStatus() = request(transportId(), CastMessage.MEDIA, "GET_STATUS") {}
 
     /** Waits until a [status] satisfies [what], at most [timeoutMs]; whether one did. */
     fun awaitStatus(timeoutMs: Long = 5_000, what: (Status) -> Boolean): Boolean {
@@ -274,25 +288,30 @@ class CastSession(
         val entries = json["status"] as? JsonArray ?: return
         val entry = entries.firstOrNull()?.jsonObject
         if (entry == null) {
-            update(status.copy(mediaSessionId = null, state = State.IDLE, atMs = positionMs, atNanos = clock()))
+            update(status.copy(mediaSessionId = null, state = State.IDLE, atMs = positionMs, atNanos = clock(),
+                contentId = null))
             return
         }
         fun number(key: String) = entry[key]?.jsonPrimitive?.doubleOrNull
         val state = runCatching { State.valueOf(entry["playerState"]!!.jsonPrimitive.content) }
             .getOrDefault(status.state)
         val media = entry["media"] as? JsonObject
+        val mediaSessionId = entry["mediaSessionId"]?.jsonPrimitive?.longOrNull ?: status.mediaSessionId
         update(
             Status(
-                mediaSessionId = entry["mediaSessionId"]?.jsonPrimitive?.longOrNull ?: status.mediaSessionId,
+                mediaSessionId = mediaSessionId,
                 state = state,
                 idleReason = entry["idleReason"]?.jsonPrimitive?.content,
                 atMs = number("currentTime")?.let { (it * 1000).toLong() } ?: positionMs,
                 atNanos = clock(),
                 rate = number("playbackRate")?.toFloat() ?: status.rate,
-                durationMs = media?.get("duration")?.jsonPrimitive?.doubleOrNull?.let { (it * 1000).toLong() }
+                durationMs = media?.get("duration")?.jsonPrimitive?.doubleOrNull
+                    ?.takeIf { it >= 0 }?.let { (it * 1000).toLong() }
                     ?: status.durationMs,
                 activeTracks = (entry["activeTrackIds"] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.longOrNull?.toInt() } ?: status.activeTracks,
+                contentId = media?.get("contentId")?.jsonPrimitive?.content
+                    ?: status.contentId.takeIf { mediaSessionId == status.mediaSessionId },
             ),
         )
     }

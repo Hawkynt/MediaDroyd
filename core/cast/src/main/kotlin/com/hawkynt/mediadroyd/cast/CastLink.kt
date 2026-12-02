@@ -27,7 +27,9 @@ object CastLink {
         socket.connect(InetSocketAddress(host, port), timeoutMs)
         socket.soTimeout = 0
         socket.startHandshake()
-        return CastSession.Link(socket.inputStream, socket.outputStream) { runCatching { socket.close() } }
+        return CastSession.Link(socket.inputStream, socket.outputStream, socket.localAddress) {
+            runCatching { socket.close() }
+        }
     }
 
     private object AnyCertificate : X509TrustManager {
