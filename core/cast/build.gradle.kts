@@ -13,6 +13,7 @@ kotlin {
 
 dependencies {
     implementation(libs.serialization.json)
+    implementation(libs.mp4parser.streaming)
     // The fake speaks JSON at its callers: they read what it heard.
     testFixturesApi(libs.serialization.json)
     testImplementation(libs.junit)
