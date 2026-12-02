@@ -79,12 +79,16 @@ class CastSessionTest {
     }
 
     @Test
-    fun `a rendered stream is loaded at its live edge at the encoded speed`() {
+    fun `a rendered stream starts behind its live edge at the encoded speed`() {
         val (f, s) = start()
         s.load(CastMedia("http://x/live.m3u8", "application/vnd.apple.mpegurl", live = true), 0, 1f, null)
         val load = f.next("LOAD").second
-        assertEquals("LIVE", load["media"]!!.jsonObject["streamType"]!!.jsonPrimitive.content)
-        assertEquals(null, load["currentTime"])
+        val media = load["media"]!!.jsonObject
+        assertEquals("LIVE", media["streamType"]!!.jsonPrimitive.content)
+        assertEquals("-1", media["duration"]!!.jsonPrimitive.content)
+        assertEquals("FMP4", media["hlsSegmentFormat"]!!.jsonPrimitive.content)
+        assertEquals("FMP4", media["hlsVideoSegmentFormat"]!!.jsonPrimitive.content)
+        assertEquals(0.0, load["currentTime"]!!.jsonPrimitive.double, 0.0)
         assertEquals(1.0, load["playbackRate"]!!.jsonPrimitive.double, 0.0)
     }
 
@@ -97,6 +101,10 @@ class CastSessionTest {
         val seek = f.next("SEEK").second
         assertEquals(7L, seek["mediaSessionId"]!!.jsonPrimitive.long)
         assertEquals(1234.567, seek["currentTime"]!!.jsonPrimitive.double, 1e-9)
+        assertEquals(null, seek["resumeState"])
+        s.seek(1_234_567, autoplay = true)
+        val resume = f.next("SEEK").second
+        assertEquals("PLAYBACK_START", resume["resumeState"]!!.jsonPrimitive.content)
         s.pause()
         f.next("PAUSE")
         s.awaitStatus { it.state == CastSession.State.PAUSED }

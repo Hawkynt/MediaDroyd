@@ -3,7 +3,7 @@ package com.hawkynt.mediadroyd.cast
 import java.io.ByteArrayInputStream
 import java.util.ArrayDeque
 
-/** Serves the rolling HLS playlist and MPEG-TS segments of an encoded Cast stream (RFC 8216). */
+/** Serves the rolling HLS playlist and fragmented MP4 of an encoded Cast stream (RFC 8216). */
 class CastLiveStream(
     private val server: CastServer,
     private val playlistSize: Int = 6,
@@ -24,17 +24,24 @@ class CastLiveStream(
     private var next = 0L
     private var closed = false
 
+    private var initializationUrl: String? = null
+
     /** A stable address whose playlist follows the encoder. */
     val url: String = server.serve("live.m3u8", ::playlist)
 
-    /** Adds one MPEG-TS segment beginning at an independently decodable video frame. */
+    /** Registers the shared [initialization] segment and appends a fragment. */
     @Synchronized
-    fun publish(bytes: ByteArray, durationUs: Long) {
+    fun publish(bytes: ByteArray, durationUs: Long, initialization: ByteArray) {
         check(!closed)
-        require(bytes.isNotEmpty() && durationUs in 1 until (targetSeconds * 1_000_000 + 500_000))
+        require(bytes.isNotEmpty() && initialization.isNotEmpty())
+        require(durationUs in 1 until (targetSeconds * 1_000_000 + 500_000))
+        if (initializationUrl == null) {
+            val header = source(initialization, "video/mp4")
+            initializationUrl = server.serve("init.mp4") { header }
+        }
         val number = next++
-        val asset = source(bytes, "video/mp2t")
-        segments += Segment(number, durationUs, server.serve("$number.ts") { asset })
+        val asset = source(bytes, "video/mp4")
+        segments += Segment(number, durationUs, server.serve("$number.m4s") { asset })
         publishedUs += durationUs
         windowUs += durationUs
         val minimumWindowUs = 3 * targetSeconds * 1_000_000
@@ -55,10 +62,11 @@ class CastLiveStream(
         if (closed) return null
         val bytes = buildString {
             appendLine("#EXTM3U")
-            appendLine("#EXT-X-VERSION:3")
+            appendLine("#EXT-X-VERSION:7")
             appendLine("#EXT-X-TARGETDURATION:$targetSeconds")
             appendLine("#EXT-X-MEDIA-SEQUENCE:${segments.peekFirst()?.number ?: next}")
             appendLine("#EXT-X-INDEPENDENT-SEGMENTS")
+            initializationUrl?.let { appendLine("#EXT-X-MAP:URI=\"$it\"") }
             for (segment in segments) {
                 appendLine("#EXTINF:${segment.durationUs / 1_000_000.0},")
                 appendLine(segment.url)
@@ -71,6 +79,7 @@ class CastLiveStream(
     override fun close() {
         closed = true
         server.forget(url)
+        initializationUrl?.let(server::forget)
         segments.forEach { server.forget(it.url) }
         segments.clear()
         retired.forEach { server.forget(it.first) }

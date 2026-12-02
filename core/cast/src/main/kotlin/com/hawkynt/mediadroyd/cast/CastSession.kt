@@ -120,7 +120,13 @@ class CastSession(
                     media.title?.let { put("title", it) }
                     media.subtitle?.let { put("subtitle", it) }
                 }
-                media.durationMs?.let { put("duration", it / 1000.0) }
+                if (media.live) {
+                    put("duration", -1)
+                    put("hlsSegmentFormat", "FMP4")
+                    put("hlsVideoSegmentFormat", "FMP4")
+                } else {
+                    media.durationMs?.let { put("duration", it / 1000.0) }
+                }
                 if (media.subtitles.isNotEmpty()) {
                     putJsonArray("tracks") {
                         for (track in media.subtitles) add(
@@ -145,7 +151,7 @@ class CastSession(
                 }
             }
             put("autoplay", autoplay)
-            if (!media.live) put("currentTime", startMs / 1000.0)
+            put("currentTime", startMs / 1000.0)
             put("playbackRate", speed.toDouble())
             putJsonArray("activeTrackIds") { subtitle?.let { add(JsonPrimitive(it)) } }
         }
@@ -157,8 +163,11 @@ class CastSession(
     /** Pauses. */
     fun pause() = command("PAUSE") {}
 
-    /** Plays on from [ms]; to the frame the receiver can. */
-    fun seek(ms: Long) = command("SEEK") { put("currentTime", ms / 1000.0) }
+    /** Seeks to [ms], resuming if [autoplay] is set. */
+    fun seek(ms: Long, autoplay: Boolean = false) = command("SEEK") {
+        put("currentTime", ms / 1000.0)
+        if (autoplay) put("resumeState", "PLAYBACK_START")
+    }
 
     /** Plays at [rate]: the chosen speed, with the pitch kept. */
     fun speed(rate: Float) = command("SET_PLAYBACK_RATE") { put("playbackRate", rate.toDouble()) }
@@ -299,7 +308,8 @@ class CastSession(
                 atMs = number("currentTime")?.let { (it * 1000).toLong() } ?: positionMs,
                 atNanos = clock(),
                 rate = number("playbackRate")?.toFloat() ?: status.rate,
-                durationMs = media?.get("duration")?.jsonPrimitive?.doubleOrNull?.let { (it * 1000).toLong() }
+                durationMs = media?.get("duration")?.jsonPrimitive?.doubleOrNull
+                    ?.takeIf { it >= 0 }?.let { (it * 1000).toLong() }
                     ?: status.durationMs,
                 activeTracks = (entry["activeTrackIds"] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.longOrNull?.toInt() } ?: status.activeTracks,

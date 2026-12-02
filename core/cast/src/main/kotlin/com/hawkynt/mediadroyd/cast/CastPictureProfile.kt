@@ -2,7 +2,7 @@ package com.hawkynt.mediadroyd.cast
 
 /** Output sizes and frame rates within the receiver limits published by Google. */
 enum class CastPictureProfile(val width: Int, val height: Int, val fps: Int, val bitRate: Int) {
-    FULL_HD(1920, 1080, 60, 8_000_000),
+    FULL_HD(1920, 1080, 60, 6_000_000),
     HD(1280, 720, 60, 5_000_000),
     HD_30(1280, 720, 30, 4_000_000);
 

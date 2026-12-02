@@ -25,10 +25,16 @@ internal class RenderedPhoneCast(
     private val onFailure: (String) -> Unit,
 ) : AutoCloseable {
 
+    private data class Cut(val atUs: Long, val seek: Boolean)
+
     private class Output(val stream: CastLiveStream) {
         val position = CastLivePosition()
-        @Volatile var firstUs = -1L
-        var segments = 0
+        @Volatile var decodedAfterUs = 0L
+        @Volatile var resumeAtUs: Long? = null
+        var bufferedUs = 0L
+        var loads = 0
+        var failedSession: Long? = null
+        var started = false
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -36,14 +42,14 @@ internal class RenderedPhoneCast(
         .apply { executeExistingDelayedTasksAfterShutdownPolicy = false }
     @Volatile private var session: CastSession? = null
     private var server: CastServer? = null
-    private val loaded = mutableSetOf<String>()
     @Volatile private var output: Output? = null
-    @Volatile private var discardBeforeUs = 0L
+    @Volatile private var cut = Cut(0L, false)
 
     @Volatile private var closed = false
     @Volatile private var playing = player.exo.playWhenReady
     @Volatile private var name = player.openedPath?.let(title)
     private var opened = player.openedPath
+    private var soughtWhilePaused = false
 
     private val encoder = CastPictureEncoder.create(context, target, ::segment) { problem ->
         android.util.Log.w("MediaDroydCast", "Could not encode the cast", problem)
@@ -56,8 +62,8 @@ internal class RenderedPhoneCast(
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             playing = playWhenReady
             if (playWhenReady) {
-                val resumeAt = receiverPosition()
-                if (resumeAt != null) player.seekTo(resumeAt) else restartStream()
+                cutStream(seek = soughtWhilePaused)
+                soughtWhilePaused = false
             } else {
                 worker.execute {
                     if (output?.stream?.url == session?.status?.contentId) runCatching { session?.pause() }
@@ -71,11 +77,14 @@ internal class RenderedPhoneCast(
             if (opened != player.openedPath) {
                 opened = player.openedPath
                 name = opened?.let(title)
-                restartStream()
+                onSeeked(player.positionMs)
             }
         }
 
-        override fun onSeeked(positionMs: Long) = restartStream()
+        override fun onSeeked(positionMs: Long) {
+            soughtWhilePaused = !playing
+            cutStream(seek = true)
+        }
     }
 
     init {
@@ -89,14 +98,13 @@ internal class RenderedPhoneCast(
                 link.connect()
                 if (closed) return@runCatching
                 val serving = CastServer(link.localAddress).also { server = it }
-                startOutput(serving)
+                val next = Output(CastLiveStream(serving, playlistSize = 16, targetSeconds = 2))
+                output = next
+                worker.schedule({
+                    if (!closed && playing && next.loads == 0) fail("cast:encode")
+                }, 15, TimeUnit.SECONDS)
                 link.onStatus = {
-                    when (it.idleReason) {
-                        CastSession.LOAD_FAILED, "ERROR" -> {
-                            if (it.contentId == output?.stream?.url) fail("cast:load")
-                        }
-                        else -> if (it.state == CastSession.State.CLOSED) fail("cast:closed")
-                    }
+                    if (!closed) runCatching { worker.execute { receiverStatus(next, link, it) } }
                 }
                 worker.scheduleWithFixedDelay({
                     if (!closed) runCatching { link.refreshStatus() }
@@ -105,61 +113,96 @@ internal class RenderedPhoneCast(
         }
     }
 
-    private fun restartStream() {
-        val at = System.nanoTime() / 1000L
-        discardBeforeUs = at
-        encoder.cut(at)
+    private fun cutStream(seek: Boolean) {
+        val next = Cut(System.nanoTime() / 1000L, seek)
+        cut = next
+        encoder.cut(next.atUs)
         worker.execute {
-            val serving = server ?: return@execute
-            if (closed || at != discardBeforeUs) return@execute
-            val previous = output
-            startOutput(serving)
-            if (previous != null) {
-                // The receiver may still be fetching the previous stream while the next one is primed.
-                worker.schedule({
-                    loaded.remove(previous.stream.url)
-                    previous.stream.close()
-                }, 20, TimeUnit.SECONDS)
-            }
+            val active = output ?: return@execute
+            val link = session ?: return@execute
+            if (closed || cut !== next || active.loads == 0) return@execute
+            if (seek) runCatching { link.pause() }
+            worker.schedule({
+                if (!closed && playing && cut === next &&
+                    (next.atUs != active.decodedAfterUs || active.resumeAtUs != null)
+                ) fail("cast:encode")
+            }, 15, TimeUnit.SECONDS)
         }
     }
 
-    private fun startOutput(serving: CastServer) {
-        val next = Output(CastLiveStream(serving))
-        output = next
-        worker.schedule({
-            if (!closed && playing && output === next && next.segments < START_SEGMENTS) fail("cast:encode")
-        }, 15, TimeUnit.SECONDS)
+    private fun receiverStatus(active: Output, link: CastSession, status: CastSession.Status) {
+        if (closed) return
+        if (status.state == CastSession.State.CLOSED) {
+            fail("cast:closed")
+            return
+        }
+        if (status.contentId != active.stream.url) return
+        if (status.state == CastSession.State.PLAYING && status.rate > 0) active.started = true
+        if (status.idleReason != CastSession.LOAD_FAILED && status.idleReason != "ERROR") return
+        val failed = status.mediaSessionId
+        if (failed != null && active.failedSession == failed) return
+        if (!active.started && active.loads == 1) {
+            active.failedSession = failed
+            worker.schedule({
+                if (!closed && !active.started && active.loads == 1) load(active, link)
+            }, 1, TimeUnit.SECONDS)
+        } else {
+            fail("cast:load")
+        }
     }
 
-    private fun segment(bytes: ByteArray, durationUs: Long, startUs: Long) {
+    private fun load(active: Output, link: CastSession) {
+        val attempt = ++active.loads
+        val startMs = (active.bufferedUs - START_BUFFER_US).coerceAtLeast(0) / 1000
+        runCatching {
+            link.load(CastMedia(active.stream.url, HLS, title = name, live = true), startMs, 1f, null, playing)
+        }.onFailure { fail("cast:load") }
+        worker.schedule({
+            if (!closed && playing && !active.started && active.loads == attempt && link.status.let {
+                    it.contentId != active.stream.url ||
+                        (it.state != CastSession.State.PLAYING && it.state != CastSession.State.PAUSED)
+                }
+            ) {
+                fail("cast:timeout")
+            }
+        }, 25, TimeUnit.SECONDS)
+    }
+
+    private fun segment(segment: CastPictureEncoder.Segment) {
         if (closed) return
         main.post {
-            if (closed || !playing || startUs < discardBeforeUs) return@post
+            if (closed || !playing || segment.startUs < cut.atUs) return@post
             val speed = player.speed
-            val elapsedMs = (System.nanoTime() / 1000L - startUs) / 1000L
+            val elapsedMs = (System.nanoTime() / 1000L - segment.startUs) / 1000L
             val movieMs = player.positionMs - (elapsedMs * speed).toLong()
-            worker.execute { publish(bytes, durationUs, startUs, movieMs, speed) }
+            worker.execute { publish(segment, movieMs, speed) }
         }
     }
 
-    private fun publish(bytes: ByteArray, durationUs: Long, startUs: Long, movieMs: Long, speed: Float) {
-        if (closed || !playing || startUs < discardBeforeUs) return
+    private fun publish(segment: CastPictureEncoder.Segment, movieMs: Long, speed: Float) {
+        val pending = cut
+        if (closed || !playing || segment.startUs < pending.atUs) return
         val active = output ?: return
         runCatching {
-            active.stream.publish(bytes, durationUs)
-            if (active.firstUs < 0) active.firstUs = startUs
-            active.position.mark((startUs - active.firstUs) / 1000L, movieMs, speed)
-            if (++active.segments == START_SEGMENTS) {
-                val link = checkNotNull(session)
-                loaded += active.stream.url
-                link.load(CastMedia(active.stream.url, HLS, title = name, live = true), 0, 1f, null, playing)
-                worker.schedule({
-                    if (!closed && output === active && link.status.let {
-                            it.contentId != active.stream.url ||
-                                it.state !in listOf(CastSession.State.PLAYING, CastSession.State.PAUSED)
-                        }) fail("cast:timeout")
-                }, 15, TimeUnit.SECONDS)
+            if (active.decodedAfterUs != pending.atUs) {
+                active.decodedAfterUs = pending.atUs
+                if (active.loads > 0) active.resumeAtUs = active.bufferedUs
+            }
+            val endUs = segment.picture.first().timeUs + segment.durationUs
+            val bytes = segment.muxer.segment(segment.picture, segment.sound, endUs, active.bufferedUs)
+            active.stream.publish(bytes, segment.durationUs, segment.muxer.initialization)
+            active.position.mark(active.bufferedUs / 1000L, movieMs, speed)
+            active.bufferedUs += segment.durationUs
+            val link = checkNotNull(session)
+            if (active.loads == 0 && active.bufferedUs >= START_BUFFER_US) {
+                load(active, link)
+            } else {
+                val resumeAt = active.resumeAtUs
+                val waitUs = if (pending.seek) SEEK_BUFFER_US else RESUME_BUFFER_US
+                if (resumeAt != null && active.bufferedUs - resumeAt >= waitUs) {
+                    if (pending.seek) link.seek(resumeAt / 1000, autoplay = true) else link.play()
+                    active.resumeAtUs = null
+                }
             }
         }.onFailure {
             android.util.Log.w("MediaDroydCast", "Could not publish the cast", it)
@@ -173,7 +216,9 @@ internal class RenderedPhoneCast(
     fun receiverPosition(): Long? {
         val active = output ?: return null
         val link = session ?: return null
-        if (active.firstUs < discardBeforeUs || link.status.contentId != active.stream.url) return null
+        if (active.decodedAfterUs != cut.atUs || active.resumeAtUs != null ||
+            link.status.contentId != active.stream.url
+        ) return null
         return active.position.at(link.positionMs)
     }
 
@@ -187,7 +232,7 @@ internal class RenderedPhoneCast(
         worker.execute {
             try {
                 session?.let { link ->
-                    if (link.status.contentId in loaded) {
+                    if (link.status.contentId == output?.stream?.url) {
                         runCatching {
                             link.stopMedia()
                             link.awaitStatus(2_000) {
@@ -207,7 +252,9 @@ internal class RenderedPhoneCast(
     }
 
     private companion object {
-        const val START_SEGMENTS = 3
+        const val START_BUFFER_US = 10_000_000L
+        const val RESUME_BUFFER_US = 1_000_000L
+        const val SEEK_BUFFER_US = 5_000_000L
         const val HLS = "application/vnd.apple.mpegurl"
     }
 }

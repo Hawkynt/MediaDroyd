@@ -18,7 +18,7 @@ import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.hawkynt.mediadroyd.cast.CastPictureProfile
-import com.hawkynt.mediadroyd.cast.CastTransportStream
+import com.hawkynt.mediadroyd.cast.CastFragmentMuxer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.ArrayDeque
@@ -32,18 +32,25 @@ internal class CastPictureEncoder private constructor(
     private val surface: Surface,
     private val virtual: VirtualDisplay,
     private val fps: Int,
-    private val segment: (bytes: ByteArray, durationUs: Long, startUs: Long) -> Unit,
+    private val segment: (Segment) -> Unit,
     private val failure: (Exception) -> Unit,
 ) : AutoCloseable {
 
     private class Sample(val timeUs: Long, val bytes: ByteArray, val key: Boolean = false)
 
+    class Segment(
+        val muxer: CastFragmentMuxer,
+        val picture: List<CastFragmentMuxer.Sample>,
+        val sound: List<CastFragmentMuxer.Sample>,
+        val startUs: Long,
+        val durationUs: Long,
+    )
+
     private val pcm = ArrayBlockingQueue<CastPcm>(48)
     private val sound = CastPcmTimeline()
     private val video = ArrayDeque<Sample>()
     private val audio = ArrayDeque<Sample>()
-    private var muxer = CastTransportStream(AUDIO_HZ, 2)
-    private var videoConfig = ByteArray(0)
+    private lateinit var muxer: CastFragmentMuxer
     private var videoClockOffset: Long? = null
     private var firstVideoUs = -1L
     private var audioFrames = 0L
@@ -93,7 +100,6 @@ internal class CastPictureEncoder private constructor(
                     audio.clear()
                     firstVideoUs = -1L
                     audioFrames = 0L
-                    muxer = CastTransportStream(AUDIO_HZ, 2)
                     videoCodec.setParameters(android.os.Bundle().apply {
                         putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
                     })
@@ -114,8 +120,11 @@ internal class CastPictureEncoder private constructor(
     }
 
     private fun videoFormat(format: MediaFormat) {
-        videoConfig = listOf("csd-0", "csd-1").mapNotNull { format.getByteBuffer(it)?.let(::copy) }
-            .fold(ByteArray(0)) { combined, bytes -> combined + bytes }
+        val config = listOf("csd-0", "csd-1").flatMap {
+            format.getByteBuffer(it)?.let(::copy)?.let(CastFragmentMuxer::splitAnnexB).orEmpty()
+        }
+        muxer = CastFragmentMuxer(format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT),
+            config)
     }
 
     private fun videoSample(sample: Sample) {
@@ -131,7 +140,7 @@ internal class CastPictureEncoder private constructor(
             firstVideoUs = time
         }
         if (video.peekLast()?.timeUs?.let { time <= it } == true) return
-        video += Sample(time, if (sample.key) videoConfig + sample.bytes else sample.bytes, sample.key)
+        video += Sample(time, sample.bytes, sample.key)
         check(video.size <= fps * 12) { "rendered video could not be segmented" }
     }
 
@@ -155,19 +164,16 @@ internal class CastPictureEncoder private constructor(
         val first = video.peekFirst() ?: return
         val next = video.firstOrNull { it.key && it.timeUs > first.timeUs } ?: return
         if ((audio.peekLast()?.timeUs ?: return) < next.timeUs) return
-        while (true) {
-            val pic = video.peekFirst()?.takeIf { it.timeUs < next.timeUs }
-            val snd = audio.peekFirst()?.takeIf { it.timeUs < next.timeUs }
-            if (pic == null && snd == null) break
-            if (pic != null && (snd == null || pic.timeUs <= snd.timeUs)) {
-                video.removeFirst()
-                muxer.video(pic.timeUs - firstVideoUs, pic.bytes, pic.key)
-            } else if (snd != null) {
-                audio.removeFirst()
-                muxer.audio(snd.timeUs - firstVideoUs, snd.bytes)
-            }
+        val frames = samplesBefore(video, next.timeUs)
+        val sound = samplesBefore(audio, next.timeUs)
+        segment(Segment(muxer, frames, sound, first.timeUs, next.timeUs - first.timeUs))
+    }
+
+    private fun samplesBefore(queue: ArrayDeque<Sample>, untilUs: Long): List<CastFragmentMuxer.Sample> = buildList {
+        while (queue.peekFirst()?.timeUs?.let { it < untilUs } == true) {
+            val sample = queue.removeFirst()
+            add(CastFragmentMuxer.Sample(sample.bytes, sample.timeUs - firstVideoUs, sample.key))
         }
-        segment(muxer.segment(), next.timeUs - first.timeUs, first.timeUs)
     }
 
     private fun drain(
@@ -209,7 +215,7 @@ internal class CastPictureEncoder private constructor(
         fun create(
             context: Context,
             target: CastDevices.Device,
-            segment: (ByteArray, Long, Long) -> Unit,
+            segment: (Segment) -> Unit,
             failure: (Exception) -> Unit,
         ): CastPictureEncoder {
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -217,6 +223,8 @@ internal class CastPictureEncoder private constructor(
             try {
                 val profile = target.pictureProfile
                 val name = DISPLAY_PREFIX + target.name
+                val cbr = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                val control = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).encoderCapabilities
                 val format = MediaFormat.createVideoFormat(
                     MediaFormat.MIMETYPE_VIDEO_AVC, profile.width, profile.height,
                 ).apply {
@@ -230,6 +238,7 @@ internal class CastPictureEncoder private constructor(
                     setInteger(MediaFormat.KEY_LEVEL, level)
                     setInteger(MediaFormat.KEY_FRAME_RATE, profile.fps)
                     setInteger(MediaFormat.KEY_BIT_RATE, profile.bitRate)
+                    if (control?.isBitrateModeSupported(cbr) == true) setInteger(MediaFormat.KEY_BITRATE_MODE, cbr)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                     if (Build.VERSION.SDK_INT >= 29) {
                         setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)

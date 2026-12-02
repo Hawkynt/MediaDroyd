@@ -3,7 +3,7 @@ package com.hawkynt.mediadroyd.cast
 /**
  * A video as the Chromecast is told it: where it fetches it ([url], served by CastServer), its MIME [contentType],
  * what the TV shows while it loads ([title], [subtitle] — a show's name, say), its length where known, and the
- * [subtitles] it may show, each a WebVTT file of its own. [live] means the receiver starts at the live edge.
+ * [subtitles] it may show, each a WebVTT file of its own. [live] is the player's fragmented MP4 HLS stream.
  */
 data class CastMedia(
     val url: String,
