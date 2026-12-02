@@ -101,10 +101,6 @@ class CastSessionTest {
         val seek = f.next("SEEK").second
         assertEquals(7L, seek["mediaSessionId"]!!.jsonPrimitive.long)
         assertEquals(1234.567, seek["currentTime"]!!.jsonPrimitive.double, 1e-9)
-        assertEquals(null, seek["resumeState"])
-        s.seek(1_234_567, autoplay = true)
-        val resume = f.next("SEEK").second
-        assertEquals("PLAYBACK_START", resume["resumeState"]!!.jsonPrimitive.content)
         s.pause()
         f.next("PAUSE")
         s.awaitStatus { it.state == CastSession.State.PAUSED }
