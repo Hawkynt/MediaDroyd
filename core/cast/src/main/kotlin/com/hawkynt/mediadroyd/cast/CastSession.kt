@@ -163,11 +163,8 @@ class CastSession(
     /** Pauses. */
     fun pause() = command("PAUSE") {}
 
-    /** Seeks to [ms], resuming if [autoplay] is set. */
-    fun seek(ms: Long, autoplay: Boolean = false) = command("SEEK") {
-        put("currentTime", ms / 1000.0)
-        if (autoplay) put("resumeState", "PLAYBACK_START")
-    }
+    /** Plays on from [ms]; to the frame the receiver can. */
+    fun seek(ms: Long) = command("SEEK") { put("currentTime", ms / 1000.0) }
 
     /** Plays at [rate]: the chosen speed, with the pitch kept. */
     fun speed(rate: Float) = command("SET_PLAYBACK_RATE") { put("playbackRate", rate.toDouble()) }
