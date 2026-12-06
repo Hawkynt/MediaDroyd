@@ -17,6 +17,8 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 permissions:
+  actions: write
+  pull-requests: write
   contents: write
 
 # A newer push renders newer screens; the older run has nothing left to add.

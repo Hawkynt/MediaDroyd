@@ -58,9 +58,12 @@ spec itself is being revised in the same change; cite the relevant section in th
    gate runs the same). New behaviour is test-first (TDD): add the failing test, then make it pass.
    While iterating, `./gradlew :core:nfo:test` — the module you are in — is the fast tier; run the
    whole `./gradlew test` before you push.
-2. **Commit** (rules above) and **push**.
-3. **Wait for CI**; a merged pull request triggers the nightly on `main` automatically (dated
-   prerelease + GFS prune). Fix and loop until everything is green.
+2. **Commit** (rules above), **push** to a working branch and open a pull request to `main`.
+3. **Wait for the gate run** on your pull request's head. Once it is green the merge train batches
+   the pull request with the others, runs the full battery once on the batch and merges it — the
+   owner's pull requests automatically, anybody else's after the owner comments `/merge`. Never push
+   to `main`, never merge by hand. A red batch comes back as a failed `train/full` status and a
+   comment with the run link; a merge triggers the nightly (dated prerelease + GFS prune).
 
 Stable releases are **manual** (`gh workflow run release.yml`) — never cut one unless explicitly asked.
 

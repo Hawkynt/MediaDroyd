@@ -95,4 +95,5 @@ jobs:
           base64 -w0 CHANGELOG.md | gh api "${args[@]}" --jq '"committed \(.commit.sha[0:8]), verified=\(.commit.verification.verified)"'
           gh pr create --base main --head "$branch" --title "* update changelog for $REL" \
             --body "Changelog for the $REL release, generated from the commit subjects since the previous release."
-          gh workflow run ci.yml --ref "$branch"
+          # The gate the merge train needs on the new head; the train runs the full battery itself.
+          gh workflow run smoke.yml --ref "$branch"

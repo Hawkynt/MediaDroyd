@@ -12,8 +12,6 @@ name: CI
 # shipping artifact assembled — debug APK, release APK, release AAB — and the desktop packages,
 # which do get Linux and Windows, since each carries its system's natives (_desktop.yml).
 on:
-  pull_request:
-    branches: [main]
   workflow_call: {}
   workflow_dispatch: {}
 
