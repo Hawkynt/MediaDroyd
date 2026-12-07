@@ -402,6 +402,7 @@ class AndroidPlaybackEngine(
                 .setTag(SidecarAudio(request.audio))
                 .build(),
         )
+        skipping = false
         if (request.startMs > 0) exo.seekTo(request.startMs)
         // Prepared at once, playing or not: a paused video stands ready at its first picture.
         if (!placeholders) exo.prepare()
@@ -419,7 +420,18 @@ class AndroidPlaybackEngine(
         exo.pause()
     }
 
-    override fun seekTo(positionMs: Long) = exo.seekTo(positionMs)
+    // Whether the last seek handed to Media3 was a skip (skipTo): its discontinuity is told as one, to every listener.
+    private var skipping = false
+
+    override fun seekTo(positionMs: Long) {
+        skipping = false
+        exo.seekTo(positionMs)
+    }
+
+    override fun skipTo(positionMs: Long) {
+        skipping = true
+        exo.seekTo(positionMs)
+    }
 
     override val positionMs: Long get() = exo.currentPosition
 
@@ -727,7 +739,8 @@ class AndroidPlaybackEngine(
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK) listener.onSeeked(newPosition.positionMs)
+                if (reason != Player.DISCONTINUITY_REASON_SEEK) return
+                if (skipping) listener.onSkipped(newPosition.positionMs) else listener.onSeeked(newPosition.positionMs)
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) =

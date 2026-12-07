@@ -241,7 +241,7 @@ class PlayerSession(
             null -> stop()
             index -> {
                 // The same video again: the index does not change, so it starts over by hand.
-                engine.seekTo(0)
+                engine.skipTo(0)
                 engine.play()
             }
             else -> index = next
@@ -271,7 +271,7 @@ class PlayerSession(
             return null
         }
         SkipRules.skipTarget(position, introSpanMs, engine.durationMs)?.let {
-            engine.seekTo(it)
+            engine.skipTo(it)
             return it
         }
         if (skipping) {
@@ -284,7 +284,7 @@ class PlayerSession(
                 }
                 // Over credits a scene is hidden after (#513): the scene plays, the credits after it end the video.
                 is SkipRules.Credits.Jump -> {
-                    engine.seekTo(credits.toMs)
+                    engine.skipTo(credits.toMs)
                     return credits.toMs
                 }
                 null -> Unit
@@ -307,7 +307,7 @@ class PlayerSession(
     /** Back to the repeated part's start once its end is reached; returns where it went, or null. */
     fun keepRepeating(): Long? {
         if (!abLoop.repeating || !engine.isPlaying) return null
-        return abLoop.jumpFrom(engine.positionMs)?.also { engine.seekTo(it) }
+        return abLoop.jumpFrom(engine.positionMs)?.also { engine.skipTo(it) }
     }
 
     /** The next or the previous chapter; returns the name of the one it went to, or null where there is none. */

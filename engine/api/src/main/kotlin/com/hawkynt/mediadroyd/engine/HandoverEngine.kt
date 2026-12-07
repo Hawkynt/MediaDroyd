@@ -20,6 +20,7 @@ class HandoverEngine(private val local: PlaybackEngine) : PlaybackEngine {
         override fun onEnded() = listeners.forEach { it.onEnded() }
         override fun onStateChanged(state: PlaybackState) = listeners.forEach { it.onStateChanged(state) }
         override fun onSeeked(positionMs: Long) = listeners.forEach { it.onSeeked(positionMs) }
+        override fun onSkipped(positionMs: Long) = listeners.forEach { it.onSkipped(positionMs) }
         override fun onFirstFrame() = listeners.forEach { it.onFirstFrame() }
         override fun onDecoder(kind: Track.Kind, name: String) = listeners.forEach { it.onDecoder(kind, name) }
         override fun onTracksChanged(tracks: List<Track>) = listeners.forEach { it.onTracksChanged(tracks) }
@@ -81,6 +82,8 @@ class HandoverEngine(private val local: PlaybackEngine) : PlaybackEngine {
     override fun pause() = active.pause()
 
     override fun seekTo(positionMs: Long) = active.seekTo(positionMs)
+
+    override fun skipTo(positionMs: Long) = active.skipTo(positionMs)
 
     override val openedPath: String? get() = active.openedPath
 

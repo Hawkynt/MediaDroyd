@@ -56,21 +56,30 @@ class FfmpegFirstTest {
         mainFrames: Long = 1000,
         odmlFrames: Long? = null,
         indexAt: Long = 500_000,
+        sound: Int = 0x55,
+        movi: List<ByteArray> = emptyList(),
     ): ByteArray {
         val video = if (odmlFrames != null) {
             list("strl", strh("vids", "xvid"), bitmapInfo(compression), superIndex(indexAt))
         } else {
             list("strl", strh("vids", "xvid"), bitmapInfo(compression))
         }
-        val audio = list("strl", strh("auds", ""), waveFormat(0x55))
+        val audio = list("strl", strh("auds", ""), waveFormat(sound))
         val hdrl = if (odmlFrames != null) {
             list("hdrl", avih(mainFrames), video, audio, list("odml", chunk("dmlh", le32(odmlFrames) + ByteArray(244))))
         } else {
             list("hdrl", avih(mainFrames), video, audio)
         }
         return "RIFF".toByteArray(Charsets.US_ASCII) + le32(riffBody) + "AVI ".toByteArray(Charsets.US_ASCII) + hdrl +
-            list("movi")
+            list("movi", *movi.toTypedArray())
     }
+
+    /** MPEG audio's frame sync and the rest of a 128 kbit/s, 48 kHz Layer III header, then [rest] bytes. */
+    private fun mpegFrameStart(rest: Int) = byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x94.toByte(), 0x00) + ByteArray(rest)
+
+    /** A picture chunk (`00dc`) and a sound chunk (`01wb`) holding [sound], as the movi list interleaves them. */
+    private fun interleaved(vararg sound: ByteArray): List<ByteArray> =
+        sound.flatMap { listOf(chunk("00dc", ByteArray(100) { 0x47 }), chunk("01wb", it)) }
 
     @Test
     fun `an XviD AVI in one RIFF stays with Media3`() {
@@ -111,6 +120,46 @@ class FfmpegFirstTest {
         listOf("DIV3", "div3", "MP43", "MP42", "MJPG", "WMV3", "dx50").forEach {
             assertTrue(it, FfmpegFirst.reads(avi(it)))
         }
+    }
+
+    @Test
+    fun `an AVI whose MPEG sound comes a frame per chunk stays with Media3`() {
+        val frames = interleaved(mpegFrameStart(380), mpegFrameStart(380), mpegFrameStart(380))
+        assertFalse(FfmpegFirst.reads(avi("XVID", movi = frames)))
+        assertFalse(FfmpegFirst.reads(avi("XVID", sound = 0x50, movi = frames)))
+    }
+
+    @Test
+    fun `an AVI whose MPEG sound is cut into chunks across its frames goes to FFmpeg`() {
+        // Sonic the Hedgehog (1993) s01e03.avi: half a second of MP3 in the first chunk, then 639–640 bytes a picture,
+        // the frames running across them. Media3 hands each chunk to the decoder as one frame, which FFmpeg's rejects,
+        // and times them by their count, not their bytes; FFmpeg's demuxer parses the frames out and times them right.
+        val sonic = interleaved(
+            mpegFrameStart(7996),
+            byteArrayOf(0x90.toByte(), 0x08, 0x83.toByte(), 0xCA.toByte()) + ByteArray(635),
+            byteArrayOf(0x68, 0x03, 0xF6.toByte(), 0x34) + ByteArray(635),
+        )
+        assertTrue(FfmpegFirst.reads(avi("DX50", movi = sonic)))
+        assertTrue(FfmpegFirst.reads(avi("DX50", sound = 0x50, movi = sonic)))
+    }
+
+    @Test
+    fun `chunks grouped in rec lists are looked into as well`() {
+        val cut = interleaved(mpegFrameStart(100), ByteArray(104) { 0x11 })
+        assertTrue(FfmpegFirst.reads(avi("XVID", movi = listOf(list("rec ", *cut.toTypedArray())))))
+    }
+
+    @Test
+    fun `AC3 cut across chunks stays with Media3, its frames are put back together on the way`() {
+        val cut = interleaved(byteArrayOf(0x0B, 0x77) + ByteArray(100), ByteArray(102) { 0x11 })
+        assertFalse(FfmpegFirst.reads(avi("XVID", sound = 0x2000, movi = cut)))
+    }
+
+    @Test
+    fun `a sound chunk the header holds only the start of says nothing`() {
+        val frames = interleaved(mpegFrameStart(380), byteArrayOf(0x11) + ByteArray(380))
+        val header = avi("XVID", movi = frames)
+        assertFalse(FfmpegFirst.reads(header.copyOf(header.size - 381)))
     }
 
     @Test
@@ -155,6 +204,23 @@ class FfmpegFirstTest {
     @Test
     fun `what looks like a codec in the clusters' data is not taken for one`() {
         assertFalse(FfmpegFirst.reads(matroska("V_MPEG4/ISO/AVC", afterCluster = "V_MPEG1")))
+    }
+
+    // --- never a bare MPEG audio stream ------------------------------------------------------------------------------
+
+    @Test
+    fun `an AVI or a Matroska file is a container, whatever MPEG frames its first bytes hold`() {
+        // Sonic the Hedgehog (1993) s01e03.avi, turned down by Media3's AVI reader: Media3's MP3 reader found the frames
+        // two kilobytes in and played the file as a bare MP3 — sound only, 4:44:46 long — before FFmpeg's demuxer got it.
+        assertTrue(FfmpegFirst.isContainer(avi("DX50", movi = interleaved(mpegFrameStart(380), mpegFrameStart(380)))))
+        assertTrue(FfmpegFirst.isContainer(matroska("V_MS/VFW/FOURCC", "A_MPEG/L3")))
+    }
+
+    @Test
+    fun `an MP3 file is no container`() {
+        assertFalse(FfmpegFirst.isContainer(byteArrayOf(0x49, 0x44, 0x33, 4, 0) + ByteArray(20)))
+        assertFalse(FfmpegFirst.isContainer(mpegFrameStart(400) + mpegFrameStart(400)))
+        assertFalse(FfmpegFirst.isContainer(ByteArray(0)))
     }
 
     // --- anything else -----------------------------------------------------------------------------------------------

@@ -91,6 +91,14 @@ class FakePlaybackEngine(
         tell { it.onSeeked(position) }
     }
 
+    override fun skipTo(positionMs: Long) {
+        commands += "skip $positionMs"
+        if (opened == null) return
+        position = positionMs.coerceIn(0, length)
+        state = PlaybackState.READY
+        tell { it.onSkipped(position) }
+    }
+
     /** Lets [ms] pass: playing, the position moves on (at [speed]) and, reaching the end, it ends. */
     fun advance(ms: Long) {
         if (!playing) return

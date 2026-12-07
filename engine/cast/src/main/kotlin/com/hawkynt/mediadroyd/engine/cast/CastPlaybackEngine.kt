@@ -147,9 +147,13 @@ class CastPlaybackEngine(
         if (loaded) send { it.pause() }
     }
 
-    override fun seekTo(positionMs: Long) {
+    override fun seekTo(positionMs: Long) = seek(positionMs, skip = false)
+
+    override fun skipTo(positionMs: Long) = seek(positionMs, skip = true)
+
+    private fun seek(positionMs: Long, skip: Boolean) {
         pendingMs = positionMs
-        tell { it.onSeeked(positionMs) }
+        tell { if (skip) it.onSkipped(positionMs) else it.onSeeked(positionMs) }
         send { it.seek(positionMs) }
     }
 

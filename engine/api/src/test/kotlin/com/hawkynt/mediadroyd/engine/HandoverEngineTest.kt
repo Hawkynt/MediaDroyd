@@ -24,6 +24,8 @@ class HandoverEngineTest {
         engine.addListener(object : PlaybackEngine.Listener {
             override fun onPlayingChanged(playing: Boolean) { heard += "playing $playing" }
             override fun onEnded() { heard += "ended" }
+            override fun onSeeked(positionMs: Long) { heard += "seeked $positionMs" }
+            override fun onSkipped(positionMs: Long) { heard += "skipped $positionMs" }
         })
     }
 
@@ -34,6 +36,18 @@ class HandoverEngineTest {
         phone.advance(0)
         engine.play()
         phone.advance(0)
+    }
+
+    @Test
+    fun `a skip reaches the active engine as a skip and is told as one`() {
+        playOnPhone(10_000)
+        engine.handTo(tv)
+        tv.advance(0)
+        engine.skipTo(62_000)
+        assertEquals("skip 62000", tv.commands.last())
+        assertEquals("skipped 62000", heard.last())
+        engine.seekTo(70_000)
+        assertEquals("seeked 70000", heard.last())
     }
 
     @Test

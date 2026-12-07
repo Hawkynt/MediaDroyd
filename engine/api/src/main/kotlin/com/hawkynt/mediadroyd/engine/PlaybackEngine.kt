@@ -21,6 +21,13 @@ interface PlaybackEngine : AutoCloseable {
 
     fun seekTo(positionMs: Long)
 
+    /**
+     * A jump the video makes on its own, not the viewer — an intro skipped, credits jumped over, a repeated part begun
+     * again: taken as [seekTo], told as [Listener.onSkipped]. Where the picture travels on as it plays (a cast of the
+     * phone's picture), it jumps there as it reaches the jump instead of starting again from it.
+     */
+    fun skipTo(positionMs: Long) = seekTo(positionMs)
+
     /** The path of what is open (the last [open]'s [MediaRequest.path]), or null before anything was. */
     val openedPath: String?
 
@@ -93,6 +100,9 @@ interface PlaybackEngine : AutoCloseable {
 
         /** A [seekTo] taken: playback goes on from [positionMs] (the target, kept within what is open). */
         fun onSeeked(positionMs: Long) {}
+
+        /** A [skipTo] taken; to a listener that does not tell skips from seeks, an [onSeeked]. */
+        fun onSkipped(positionMs: Long) = onSeeked(positionMs)
 
         /** The first picture of what was opened, or of a new [videoOutput], has reached the output. */
         fun onFirstFrame() {}
