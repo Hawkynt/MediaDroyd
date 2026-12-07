@@ -55,6 +55,7 @@ internal class CastPictureEncoder private constructor(
     private var firstVideoUs = -1L
     private var audioFrames = 0L
     @Volatile private var cutAtUs = 0L
+    @Volatile private var keyFrameWanted = false
     private var appliedCutUs = 0L
     @Volatile private var closed = false
 
@@ -74,6 +75,11 @@ internal class CastPictureEncoder private constructor(
     /** Starts a new stream at the next key frame after a seek or a pause. */
     fun cut(atUs: Long) {
         cutAtUs = atUs
+    }
+
+    /** Begins a new segment at the next picture, in the same stream: where the film jumps on its own. */
+    fun keyFrame() {
+        keyFrameWanted = true
     }
 
     override fun close() {
@@ -100,9 +106,10 @@ internal class CastPictureEncoder private constructor(
                     audio.clear()
                     firstVideoUs = -1L
                     audioFrames = 0L
-                    videoCodec.setParameters(android.os.Bundle().apply {
-                        putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-                    })
+                    requestSyncFrame()
+                } else if (keyFrameWanted) {
+                    keyFrameWanted = false
+                    requestSyncFrame()
                 }
                 drain(videoCodec, 7_000L, ::videoFormat, ::videoSample)
                 repeat(12) { pcm.poll()?.let(sound::add) }
@@ -118,6 +125,10 @@ internal class CastPictureEncoder private constructor(
             surface.release()
         }
     }
+
+    private fun requestSyncFrame() = videoCodec.setParameters(android.os.Bundle().apply {
+        putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+    })
 
     private fun videoFormat(format: MediaFormat) {
         val config = listOf("csd-0", "csd-1").flatMap {

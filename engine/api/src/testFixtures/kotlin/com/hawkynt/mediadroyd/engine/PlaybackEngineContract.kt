@@ -63,6 +63,7 @@ abstract class PlaybackEngineContract {
         data class Playing(val playing: Boolean)
         data class State(val state: PlaybackState)
         data class Seeked(val positionMs: Long)
+        data class Skipped(val positionMs: Long)
         data class Size(val width: Int, val height: Int)
         data class Tracks(val tracks: List<Track>)
         data class Error(val code: String)
@@ -74,6 +75,7 @@ abstract class PlaybackEngineContract {
         override fun onEnded() { events += Ended }
         override fun onStateChanged(state: PlaybackState) { events += State(state) }
         override fun onSeeked(positionMs: Long) { events += Seeked(positionMs) }
+        override fun onSkipped(positionMs: Long) { events += Skipped(positionMs) }
         override fun onFirstFrame() { events += FirstFrame }
         override fun onDecoder(kind: Track.Kind, name: String) { events += Decoder(kind, name) }
         override fun onTracksChanged(tracks: List<Track>) { events += Tracks(tracks) }
@@ -152,6 +154,26 @@ abstract class PlaybackEngineContract {
         assertNear(1_500, heard.all<Recorder.Seeked>().last().positionMs)
         waitFor("ready after the seek") { engine.state == PlaybackState.READY }
         assertNear(1_500, engine.positionMs)
+    }
+
+    @Test
+    fun `a skip is taken and told as one, and as a seek to whoever does not tell them apart`() {
+        val seeks = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        engine.addListener(object : PlaybackEngine.Listener {
+            override fun onSeeked(positionMs: Long) { seeks += positionMs }
+        })
+        openPaused()
+        engine.skipTo(1_500)
+        waitFor("the skip told") { heard.all<Recorder.Skipped>().isNotEmpty() && seeks.isNotEmpty() }
+        assertNear(1_500, heard.all<Recorder.Skipped>().last().positionMs)
+        assertTrue(heard.all<Recorder.Seeked>().isEmpty())
+        assertNear(1_500, seeks.last())
+        waitFor("ready after the skip") { engine.state == PlaybackState.READY }
+        assertNear(1_500, engine.positionMs)
+        // A seek after it is a seek again.
+        engine.seekTo(500)
+        waitFor("the seek told") { heard.all<Recorder.Seeked>().isNotEmpty() }
+        assertNear(500, heard.all<Recorder.Seeked>().last().positionMs)
     }
 
     @Test

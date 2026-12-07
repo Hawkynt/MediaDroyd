@@ -76,6 +76,12 @@ internal class RenderedPhoneCast(
         }
 
         override fun onSeeked(positionMs: Long) = restartStream()
+
+        // The video's own jump — an intro or credits skipped, a part repeated — goes on in the same stream: the TV,
+        // seconds behind the phone, shows everything before it and jumps as it gets there, with no cut and no new
+        // buffering. Only the viewer's own seek starts the stream again, to show the new place soon. A segment begins
+        // at the jump, so each keeps a single film time (receiverPosition).
+        override fun onSkipped(positionMs: Long) = encoder.keyFrame()
     }
 
     init {

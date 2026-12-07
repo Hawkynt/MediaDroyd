@@ -77,7 +77,8 @@ class PlayerSessionTest {
         engine.advance(10_000)
         s.finishCurrent()
         assertEquals(0, s.index)
-        assertEquals("seek 0", engine.commands[engine.commands.size - 2])
+        // The video's own jump, not the viewer's: a skip (a cast plays straight on through it).
+        assertEquals("skip 0", engine.commands[engine.commands.size - 2])
         s.repeat = PlaybackMath.Repeat.OFF
         s.sleepAtEnd = true
         s.finishCurrent()
@@ -118,13 +119,15 @@ class PlayerSessionTest {
         s.begin(chapters)
         engine.advance(1_000)
         assertEquals(30_000L, s.tick())
+        // The video's own jump, not the viewer's: a skip, which a cast plays straight on through.
+        assertEquals("skip 30000", engine.commands.last())
         engine.seekTo(560_000)
         // The credits end the video at once: watched, the next episode on, nothing played on towards the end (#509).
         val before = engine.commands.size
         assertNull(s.tick())
         assertEquals(1, s.index)
         assertTrue(store.isWatched("/show/e1.mkv"))
-        assertTrue(engine.commands.drop(before).none { it.startsWith("seek") })
+        assertTrue(engine.commands.drop(before).none { it.startsWith("seek") || it.startsWith("skip") })
         val off = session(skipping = false)
         engine.open(MediaRequest(off.current.videoPath, startMs = 0))
         off.begin(chapters)
@@ -187,6 +190,7 @@ class PlayerSessionTest {
         s.begin(chapters)
         engine.seekTo(500_500)
         assertEquals(560_000L, s.tick())
+        assertEquals("skip 560000", engine.commands.last())
         assertEquals(0, s.index)
         engine.seekTo(570_000)
         assertNull(s.tick())

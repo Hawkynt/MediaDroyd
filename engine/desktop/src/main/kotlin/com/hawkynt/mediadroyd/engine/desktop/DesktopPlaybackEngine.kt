@@ -618,11 +618,15 @@ class DesktopPlaybackEngine(
         listeners.forEach { it.onPlayingChanged(false) }
     }
 
-    override fun seekTo(positionMs: Long) {
+    override fun seekTo(positionMs: Long) = seek(positionMs, skip = false)
+
+    override fun skipTo(positionMs: Long) = seek(positionMs, skip = true)
+
+    private fun seek(positionMs: Long, skip: Boolean) {
         if (reader == null) return
         val target = positionMs.coerceIn(0, durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
         moveTo(PlaybackState.BUFFERING) { pendingSeekMs = target }
-        listeners.forEach { it.onSeeked(target) }
+        listeners.forEach { if (skip) it.onSkipped(target) else it.onSeeked(target) }
     }
 
     /**
