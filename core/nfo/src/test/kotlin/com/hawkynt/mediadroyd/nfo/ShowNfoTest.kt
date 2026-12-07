@@ -32,6 +32,19 @@ class ShowNfoTest {
     }
 
     @Test
+    fun aByteOrderMarkBeforeTheDeclarationIsReadPast() {
+        // Sonic Boom (2014)'s tvshow.nfo, as Jellyfin / Emby write them: UTF-8 with a byte-order mark. Read as nothing,
+        // the show lost its title, genres and age — and a household's age limit hid it.
+        val show = parseShowNfo(
+            "\uFEFF<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n" +
+                "<tvshow><title>Sonic Boom</title><mpaa>FSK-6</mpaa><genre>Animation</genre></tvshow>",
+        )
+        assertEquals("Sonic Boom", show.title)
+        assertEquals("FSK-6", show.mpaa)
+        assertEquals(6, minAgeOf(show.mpaa))
+    }
+
+    @Test
     fun aShowKeepsItsPremieredDateStudiosAndRating() {
         val info = parseShowNfo(
             """

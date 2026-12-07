@@ -12,6 +12,8 @@ import org.xml.sax.InputSource
  * hostile or offline DTD reference can never make the parser reach for the network.
  * Secure processing is asked for where the parser has it; Android's knows no features
  * beyond namespaces and validation and refuses it — that must not cost the NFO.
+ * A byte-order mark before the declaration (Jellyfin and Emby write UTF-8 with one) is read past: the parser takes it
+ * for content before the prolog and would refuse the whole file.
  */
 internal fun parseNfoXml(xml: String): Document {
     val factory = DocumentBuilderFactory.newInstance()
@@ -19,7 +21,7 @@ internal fun parseNfoXml(xml: String): Document {
     factory.setNamespaceAware(false)
     val builder = factory.newDocumentBuilder()
     builder.setEntityResolver { _, _ -> InputSource(StringReader("")) }
-    return builder.parse(InputSource(StringReader(xml)))
+    return builder.parse(InputSource(StringReader(xml.removePrefix("\uFEFF"))))
 }
 
 /**
