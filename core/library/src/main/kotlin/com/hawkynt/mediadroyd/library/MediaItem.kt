@@ -160,6 +160,19 @@ data class Library(val movies: List<Movie>, val shows: List<Show>) {
         LibrarySection.SHOWS -> shows
     }
 
+    /**
+     * This (kept) library with the titles a running scan has found so far laid over it: a film copy or a show
+     * folder found again is the fresh one, everything the scan has not reached yet stays as kept, and what is new
+     * joins. Titles that are gone leave only when the whole scan replaces the kept one.
+     */
+    fun overlay(soFar: Library): Library {
+        val freshCopies = soFar.movies.flatMap { it.versions.ifEmpty { listOf(it) } }.map { it.videoPath }.toSet()
+        val freshShows = soFar.shows.map { it.path }.toSet()
+        val keptCopies = movies.flatMap { it.versions.ifEmpty { listOf(it) } }.filter { it.videoPath !in freshCopies }
+        val kept = Library(MovieVersions.merge(keptCopies), shows.filter { it.path !in freshShows })
+        return merge(listOf(kept, soFar))
+    }
+
     companion object {
         /**
          * The libraries of several roots as one: a film found on more than one root is one card with

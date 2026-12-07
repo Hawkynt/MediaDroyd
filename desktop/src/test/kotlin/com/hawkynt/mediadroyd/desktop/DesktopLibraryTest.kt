@@ -56,4 +56,26 @@ class DesktopLibraryTest {
         val nowhere = Source("x", "Nowhere", SourceKind.SFTP, host = "127.0.0.1", port = 1, path = "/")
         assertEquals(true, library.check(nowhere, "pw") != null)
     }
+
+    @Test
+    fun `the last whole scan is kept for the next start, and a scan tells what it has found as it goes`() {
+        val data = folder.newFolder("data")
+        val local = folder.newFolder("local")
+        val other = folder.newFolder("other")
+        movie(local, "Heat")
+        movie(other, "Ronin")
+        val store = DesktopStore(data).apply { libraryFolder = local.path }
+        val kept = File(data, "library.json")
+        val library = DesktopLibrary(store, FileSecrets(File(data, "secrets.properties")), kept)
+        library.add(Source.local("other", "Other disk", other.path), password = null)
+        assertNull(library.kept())
+
+        val reports = ArrayList<List<String>>()
+        val whole = library.scan(progressEveryMs = 0) { reports += it.movies.map { movie -> movie.title } }
+
+        assertEquals(listOf("Heat", "Ronin"), reports.last())
+        assertEquals("the first source stays while the next is read", true, reports.all { "Heat" in it })
+        val again = DesktopLibrary(DesktopStore(data), FileSecrets(File(data, "secrets.properties")), kept)
+        assertEquals(whole, again.kept())
+    }
 }

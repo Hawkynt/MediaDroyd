@@ -37,18 +37,49 @@ object LibraryScanner {
     /** Scans a folder on the device. */
     fun scan(root: File): Library = scan(LocalFile(root))
 
+    /** Scans a folder on the device, telling [onProgress] what it has found so far (see the [FsFile] one). */
+    fun scan(root: File, progressEveryMs: Long = PROGRESS_EVERY_MS, onProgress: (Library) -> Unit): Library =
+        scan(LocalFile(root), progressEveryMs, onProgress = onProgress)
+
     /** Scans a [Source]'s root, wherever it lives. */
-    fun scan(root: FsFile): Library {
+    fun scan(root: FsFile): Library = scan(root, Long.MAX_VALUE) {}
+
+    /**
+     * Scans [root] and, while it walks, hands [onProgress] the library of the titles found so far — no oftener than
+     * every [progressEveryMs] by [clock], and only when something new was found — so the walls fill as the scan
+     * goes on. The reports never shrink; the result is the whole library, as [scan] without them.
+     */
+    fun scan(
+        root: FsFile,
+        progressEveryMs: Long,
+        clock: () -> Long = { System.nanoTime() / 1_000_000 },
+        onProgress: (Library) -> Unit,
+    ): Library {
         val movies = ArrayList<Movie>()
         val shows = ArrayList<Show>()
-        walk(root, movies, shows, isRoot = true)
-        return Library(
-            movies = MovieVersions.merge(movies).sortedBy { it.title.lowercase() },
-            // Loose episodes found in a dump folder connect to the show folder
-            // living elsewhere under the same name — one show, all its seasons.
-            shows = mergeShowsByTitle(shows),
-        )
+        var reportedAt = clock()
+        var reportedCount = 0
+        val found = found@{
+            if (movies.size + shows.size == reportedCount) return@found
+            val now = clock()
+            if (now - reportedAt < progressEveryMs) return@found
+            reportedAt = now
+            reportedCount = movies.size + shows.size
+            onProgress(libraryOf(movies, shows))
+        }
+        walk(root, movies, shows, isRoot = true, found)
+        return libraryOf(movies, shows)
     }
+
+    /** How often a scan reports by default: often enough to look alive, seldom enough not to churn the walls. */
+    const val PROGRESS_EVERY_MS = 300L
+
+    private fun libraryOf(movies: List<Movie>, shows: List<Show>) = Library(
+        movies = MovieVersions.merge(movies).sortedBy { it.title.lowercase() },
+        // Loose episodes found in a dump folder connect to the show folder
+        // living elsewhere under the same name — one show, all its seasons.
+        shows = mergeShowsByTitle(shows),
+    )
 
     /** One show per title, its seasons gathered from wherever they were found. */
     internal fun mergeShowsByTitle(shows: List<Show>): List<Show> = shows
@@ -88,17 +119,25 @@ object LibraryScanner {
         )
     }
 
-    private fun walk(dir: FsFile, movies: MutableList<Movie>, shows: MutableList<Show>, isRoot: Boolean) {
+    private fun walk(
+        dir: FsFile,
+        movies: MutableList<Movie>,
+        shows: MutableList<Show>,
+        isRoot: Boolean,
+        found: () -> Unit,
+    ) {
         val children = dir.listFiles()?.filter { !it.name.startsWith(".") } ?: return
         val files = children.filter { it.isFile }
         val subDirs = children.filter { it.isDirectory }
 
         if (isShowDirectory(files, subDirs)) {
             parseShow(dir, files, subDirs)?.let { shows.add(it) }
+            found()
             return
         }
         if (!isRoot && isMovieDirectory(files)) {
             parseMovieFolder(dir, files)?.let { movies.add(it) }
+            found()
             return
         }
         // Multi-part movies lying loose (`Heat.CD1.avi`, `Heat.CD2.avi`) are one movie each.
@@ -113,7 +152,8 @@ object LibraryScanner {
             if (file.name !in stacked) parseLooseMovie(file, files)?.let { movies.add(it) }
         }
         addLooseEpisodeShows(dir, files, shows)
-        for (sub in subDirs) walk(sub, movies, shows, isRoot = false)
+        found()
+        for (sub in subDirs) walk(sub, movies, shows, isRoot = false, found)
     }
 
     /**
