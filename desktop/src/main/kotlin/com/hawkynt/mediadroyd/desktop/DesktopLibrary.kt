@@ -2,6 +2,7 @@ package com.hawkynt.mediadroyd.desktop
 
 import com.hawkynt.mediadroyd.library.FsFile
 import com.hawkynt.mediadroyd.library.Library
+import com.hawkynt.mediadroyd.library.LibraryCodec
 import com.hawkynt.mediadroyd.library.LibraryScanner
 import com.hawkynt.mediadroyd.library.LocalFile
 import com.hawkynt.mediadroyd.library.Source
@@ -14,7 +15,12 @@ import java.io.File
  * (SMB, NFS, FTP/FTPS, SFTP, WebDAV — core:sources), their passwords in [secrets]. It scans them into one library and
  * finds the file behind any location in it, for art and for playing.
  */
-class DesktopLibrary(private val store: DesktopStore, private val secrets: DesktopSecrets) : AutoCloseable {
+class DesktopLibrary(
+    private val store: DesktopStore,
+    private val secrets: DesktopSecrets,
+    /** Where the last whole scan is kept, so the walls show at once on the next start; null keeps none. */
+    private val keptFile: File? = null,
+) : AutoCloseable {
 
     private val files = SourceFiles(secrets)
 
@@ -42,12 +48,29 @@ class DesktopLibrary(private val store: DesktopStore, private val secrets: Deskt
         files.forget(source.id)
     }
 
-    /** Every source scanned, merged into one library; a source that cannot be reached adds nothing. */
-    fun scan(): Library = Library.merge(
-        sources.mapNotNull { source ->
-            runCatching { files.root(source)?.let { LibraryScanner.scan(it) } }.getOrNull()
-        },
-    )
+    /** The library of the last whole scan, as kept; null when there is none (or it cannot be read). */
+    fun kept(): Library? = keptFile?.takeIf { it.isFile }?.let { runCatching { LibraryCodec.decode(it.readText()) }.getOrNull() }
+
+    /**
+     * Every source scanned, merged into one library; a source that cannot be reached adds nothing. While it runs,
+     * [onProgress] gets the titles found so far (every source done plus the one being read), no oftener than every
+     * [progressEveryMs], and the whole result is kept for [kept].
+     */
+    fun scan(progressEveryMs: Long = LibraryScanner.PROGRESS_EVERY_MS, onProgress: (Library) -> Unit = {}): Library {
+        val done = ArrayList<Library>()
+        for (source in sources) {
+            runCatching {
+                files.root(source)?.let { root ->
+                    LibraryScanner.scan(root, progressEveryMs) { soFar ->
+                        onProgress(Library.merge(done + soFar))
+                    }
+                }
+            }.getOrNull()?.let { done += it }
+        }
+        return Library.merge(done).also { whole ->
+            keptFile?.let { file -> runCatching { file.writeText(LibraryCodec.encode(whole)) } }
+        }
+    }
 
     /** Tries [source] once: null when its root can be listed, else what went wrong, in words. */
     fun check(source: Source, password: String?): String? = runCatching {

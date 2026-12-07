@@ -42,6 +42,7 @@ import com.hawkynt.mediadroyd.ui.platform.MediaArt
 import com.hawkynt.mediadroyd.ui.platform.MediaFiles
 import com.hawkynt.mediadroyd.ui.platform.SourceKeeper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -103,7 +104,20 @@ private fun Library(
         if (folder == null && places.networkSources.isEmpty()) return@LaunchedEffect
         if (library != null && generation == 0) return@LaunchedEffect
         scanning = true
-        onLibrary(withContext(Dispatchers.IO) { places.scan() })
+        // The last whole scan first, at once; then the live one laid over it as its titles are found.
+        val kept = if (library == null) withContext(Dispatchers.IO) { places.kept() } else null
+        kept?.let(onLibrary)
+        val base = library ?: kept ?: Library(emptyList(), emptyList())
+        val effect = this
+        var done = false
+        val whole = withContext(Dispatchers.IO) {
+            places.scan { soFar ->
+                val shown = base.overlay(soFar)
+                effect.launch { if (!done) onLibrary(shown) }
+            }
+        }
+        done = true
+        onLibrary(whole)
         scanning = false
     }
     val changeFolder: () -> Unit = {

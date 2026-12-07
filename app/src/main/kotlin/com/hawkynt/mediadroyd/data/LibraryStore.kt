@@ -7,7 +7,7 @@ import com.hawkynt.mediadroyd.library.SidecarCache
 import java.io.File
 
 /**
- * Each source's last scan and the sidecar files it read, kept on the device: the walls show at once
+ * Each source's last scan, the media folder's too, and the sidecar files it read, kept on the device: the walls show at once
  * on start and while a source is away, and a rescan reads again only the NFOs that changed.
  */
 class LibraryStore(context: Context) {
@@ -34,5 +34,10 @@ class LibraryStore(context: Context) {
     fun forget(sourceId: String) {
         File(dir, "$sourceId.json").delete()
         File(dir, "$sourceId.sidecars.json").delete()
+    }
+
+    companion object {
+        /** The key the media folder at [path] keeps its scan under: a folder chosen anew starts from nothing. */
+        fun mainKey(path: String): String = "main-" + Integer.toHexString(path.hashCode())
     }
 }

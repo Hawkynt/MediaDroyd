@@ -43,6 +43,7 @@ import com.hawkynt.mediadroyd.ui.platform.StorageRoot
 import com.hawkynt.mediadroyd.data.StorageRoots
 import com.hawkynt.mediadroyd.library.Library
 import com.hawkynt.mediadroyd.library.LibraryScanner
+import com.hawkynt.mediadroyd.library.LocalFile
 import com.hawkynt.mediadroyd.library.Source
 import com.hawkynt.mediadroyd.library.SourceKind
 import com.hawkynt.mediadroyd.library.StorageVolumes
@@ -59,8 +60,9 @@ private val LocalStorageAuthorities = setOf(
 
 /**
  * The app shell. There is no library database: the folders are re-read whenever the app starts or
- * comes back to the foreground, and the previous result stays on screen until the new one is in,
- * so a rescan never blanks the wall. Watched marks and resume positions live in [StateStore].
+ * comes back to the foreground. The last scan is kept ([LibraryStore]) and shows at once on start; the live
+ * scan's titles are laid over it as they are found, so the app is usable meanwhile and a rescan never blanks
+ * the wall. Watched marks and resume positions live in [StateStore].
  *
  * [demo] is the documentation mode the README screenshots are taken in: the library is the generated
  * demo folder in [StateStore.data]'s root, file access counts as granted and the player does not play
@@ -150,33 +152,35 @@ private fun AppShell(store: StateStore, demo: Boolean) {
         scanError = null
         scanning = true
         scope.launch {
-            // The chosen folder first, with every other source's last scan, so the walls show at once.
             // A picked folder (the Play build's main folder) is read through its document tree, a path directly.
             val picked = store.sources.firstOrNull { it.kind == SourceKind.DOCUMENTS && it.url == path }
-            val local = withContext(Dispatchers.IO) {
+            val others = store.sources.filter { (it.kind != SourceKind.LOCAL || it.path != path) && it != picked }
+            val mainKey = LibraryStore.mainKey(path)
+            // Every last scan kept, the chosen folder's too: on start the walls show them at once.
+            val (kept, cached) = withContext(Dispatchers.IO) {
+                libraries.load(mainKey) to others.mapNotNull { libraries.load(it.id) }
+            }
+            if (generation != scanGeneration) return@launch
+            if (library == null && kept != null && !adopt) library = Library.merge(listOf(kept) + cached)
+            val root = withContext(Dispatchers.IO) {
                 runCatching {
                     if (picked != null) {
-                        val root = requireNotNull(SourceAccess.of(context).root(picked)) { "the folder is not there" }
-                        LibraryScanner.scan(root)
+                        requireNotNull(SourceAccess.of(context).root(picked)) { "the folder is not there" }
                     } else {
-                        val root = File(path)
-                        require(root.isDirectory) {
+                        val dir = File(path)
+                        require(dir.isDirectory) {
                             "the folder is not there — is the SD card or USB drive plugged in?"
                         }
-                        LibraryScanner.scan(root)
+                        LocalFile(dir)
                     }
                 }
             }
             if (generation != scanGeneration) return@launch
-            val others = store.sources.filter { (it.kind != SourceKind.LOCAL || it.path != path) && it != picked }
-            local.onFailure {
+            root.onFailure {
                 scanning = false
                 scanError = "Could not read $path: ${it.message}"
                 return@launch
             }
-            val main = local.getOrThrow()
-            val cached = withContext(Dispatchers.IO) { others.mapNotNull { libraries.load(it.id) } }
-            library = Library.merge(listOf(main) + cached)
             if (adopt) {
                 rootPath = path
                 store.data.rootPath = path
@@ -184,6 +188,33 @@ private fun AppShell(store: StateStore, demo: Boolean) {
                 choosingFolder = false
                 shell.home()
             }
+            // Then the folder read live, its titles laid over the kept scan as they are found: the app is usable
+            // meanwhile, and only the NFOs and EDLs that changed are read again.
+            val base = kept ?: Library(emptyList(), emptyList())
+            var done = false
+            val read = withContext(Dispatchers.IO) {
+                runCatching {
+                    val sidecars = libraries.sidecars(mainKey)
+                    LibraryScanner.scan(sidecars.wrap(root.getOrThrow()), LibraryScanner.PROGRESS_EVERY_MS) { soFar ->
+                        val shown = Library.merge(listOf(base.overlay(soFar)) + cached)
+                        scope.launch(Dispatchers.Main) {
+                            if (!done && generation == scanGeneration) library = shown
+                        }
+                    }.also {
+                        libraries.save(mainKey, it)
+                        libraries.saveSidecars(mainKey, sidecars)
+                    }
+                }
+            }
+            done = true
+            if (generation != scanGeneration) return@launch
+            read.onFailure {
+                scanning = false
+                scanError = "Could not read $path: ${it.message}"
+                return@launch
+            }
+            val main = read.getOrThrow()
+            library = Library.merge(listOf(main) + cached)
             // Then every other source live: one that answers is scanned and kept, one that does not
             // stays on the walls with its last scan, marked as not reachable.
             val (scanned, away) = withContext(Dispatchers.IO) {
