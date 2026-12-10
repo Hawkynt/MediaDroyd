@@ -65,6 +65,11 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <!-- The neural self-tests, in a process of their own: a network too much for the device ends only that. -->
+        <!-- Films rendered ahead while the device charges and lies idle (#456). -->
+        <service
+            android:name=".player.PrepareJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <service
             android:name=".player.NeuralTestService"
             android:exported="false"
