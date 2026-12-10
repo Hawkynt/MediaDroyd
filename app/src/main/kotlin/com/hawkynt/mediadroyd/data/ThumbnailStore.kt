@@ -71,11 +71,11 @@ class ThumbnailStore private constructor(private val context: Context) {
     private fun androidFrame(videoPath: String, atUs: (Long?) -> Long = ::pickUs): Bitmap? {
         val retriever = MediaMetadataRetriever()
         try {
-            if (videoPath.startsWith("/")) {
+            if (SourceAccess.isDeviceFile(videoPath)) {
                 retriever.setDataSource(videoPath)
             } else {
                 // A video on a network source, read where the retriever asks.
-                retriever.setDataSource(FsMediaDataSource(SourceAccess.resolve(context, videoPath) ?: return null))
+                retriever.setDataSource(FsMediaDataSource(SourceAccess.playable(context, videoPath) ?: return null))
             }
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
             return retriever.getFrameAtTime(atUs(durationMs?.times(1000)), MediaMetadataRetriever.OPTION_CLOSEST)
@@ -87,12 +87,12 @@ class ThumbnailStore private constructor(private val context: Context) {
     /** The picture by the bundled FFmpeg: its demuxer and decoder, the keyframe before the same point. */
     private fun ffmpegFrame(videoPath: String): Bitmap? {
         if (!FfmpegDemuxer.isAvailable()) return null
-        val local = if (videoPath.startsWith("/")) RandomAccessFile(videoPath, "r") else null
+        val local = if (SourceAccess.isDeviceFile(videoPath)) RandomAccessFile(videoPath, "r") else null
         try {
             val input = if (local != null) {
                 FfmpegInputs.local(local)
             } else {
-                FfmpegInputs.remote(SourceAccess.resolve(context, videoPath) ?: return null)
+                FfmpegInputs.remote(SourceAccess.playable(context, videoPath) ?: return null)
             }
             val demuxer = FfmpegDemuxer.open(input) ?: return null
             try {

@@ -13,6 +13,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import com.hawkynt.mediadroyd.library.FsFile
+import com.hawkynt.mediadroyd.library.disc.DiscTitles
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStream
@@ -27,6 +28,16 @@ fun playableUri(location: String): Uri =
  */
 fun isNetworkLocation(uri: Uri): Boolean =
     uri.scheme in NETWORK_SCHEMES || (uri.scheme in WEB_SCHEMES && ownedLocation(uri.toString()))
+
+/**
+ * Whether a location is a ripped disc on the device — a folder holding `VIDEO_TS` or `BDMV`, or an image —, which
+ * plays its main title through a [SourceDataSource] as a network file does (disc.DiscTitles).
+ */
+fun isDiscLocation(uri: Uri): Boolean =
+    (uri.scheme == null || uri.scheme == "file") && uri.path?.let(DiscTitles::mayBeDisc) == true
+
+/** The stored location a URI plays: a file URI's path, anything else as it is. */
+fun locationOf(uri: Uri): String = if (uri.scheme == "file") uri.path.orEmpty() else uri.toString()
 
 /** Whether a URL lies inside a saved source; the app points this at its sources. */
 @Volatile
@@ -51,7 +62,7 @@ class SourceDataSource(private val files: (String) -> FsFile?) : BaseDataSource(
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
         transferInitializing(dataSpec)
-        val file = files(dataSpec.uri.toString()) ?: throw DataSourceException(
+        val file = files(locationOf(dataSpec.uri)) ?: throw DataSourceException(
             "Not reachable right now: ${dataSpec.uri}",
             null,
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
@@ -104,8 +115,8 @@ class SourceDataSource(private val files: (String) -> FsFile?) : BaseDataSource(
     }
 
     /**
-     * Network locations through a [SourceDataSource], everything else — files, content URIs — through
-     * Media3's [DefaultDataSource], decided per opened URI.
+     * Network locations and discs on the device through a [SourceDataSource], everything else — files, content URIs —
+     * through Media3's [DefaultDataSource], decided per opened URI.
      */
     class Factory(context: Context, private val files: (String) -> FsFile?) : DataSource.Factory {
         private val local = DefaultDataSource.Factory(context)
@@ -122,7 +133,7 @@ class SourceDataSource(private val files: (String) -> FsFile?) : BaseDataSource(
         }
 
         override fun open(dataSpec: DataSpec): Long {
-            val source = if (isNetworkLocation(dataSpec.uri)) network else local
+            val source = if (isNetworkLocation(dataSpec.uri) || isDiscLocation(dataSpec.uri)) network else local
             current = source
             return source.open(dataSpec)
         }

@@ -86,7 +86,7 @@ class QualityStore private constructor(private val context: Context) {
         MetadataRetriever.Builder(context, MediaItem.fromUri(playableUri(video.path)))
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(
-                    SourceDataSource.Factory(context) { SourceAccess.resolve(context, it) },
+                    SourceDataSource.Factory(context) { SourceAccess.playable(context, it) },
                     AviAudioFraming.extractors,
                 ),
             )

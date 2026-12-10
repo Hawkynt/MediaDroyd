@@ -22,12 +22,16 @@ object PicturePrints {
      */
     fun of(context: Context, location: String, closing: Boolean): PictureCues.Frames? {
         if (!FfmpegDemuxer.isAvailable()) return null
-        val local = if (location.startsWith("/")) runCatching { RandomAccessFile(location, "r") }.getOrNull() else null
+        val local = if (SourceAccess.isDeviceFile(location)) {
+            runCatching { RandomAccessFile(location, "r") }.getOrNull()
+        } else {
+            null
+        }
         return try {
             val input = when {
                 local != null -> FfmpegInputs.local(local)
-                location.startsWith("/") -> return null
-                else -> FfmpegInputs.remote(SourceAccess.resolve(context, location) ?: return null)
+                SourceAccess.isDeviceFile(location) -> return null
+                else -> FfmpegInputs.remote(SourceAccess.playable(context, location) ?: return null)
             }
             val demuxer = FfmpegDemuxer.open(input) ?: return null
             try {
@@ -68,12 +72,16 @@ object PicturePrints {
      */
     fun between(context: Context, location: String, fromMs: Long, toMs: Long, stepMs: Long): PictureCues.Frames? {
         if (!FfmpegDemuxer.isAvailable() || toMs <= fromMs) return null
-        val local = if (location.startsWith("/")) runCatching { RandomAccessFile(location, "r") }.getOrNull() else null
+        val local = if (SourceAccess.isDeviceFile(location)) {
+            runCatching { RandomAccessFile(location, "r") }.getOrNull()
+        } else {
+            null
+        }
         return try {
             val input = when {
                 local != null -> FfmpegInputs.local(local)
-                location.startsWith("/") -> return null
-                else -> FfmpegInputs.remote(SourceAccess.resolve(context, location) ?: return null)
+                SourceAccess.isDeviceFile(location) -> return null
+                else -> FfmpegInputs.remote(SourceAccess.playable(context, location) ?: return null)
             }
             val demuxer = FfmpegDemuxer.open(input) ?: return null
             try {
