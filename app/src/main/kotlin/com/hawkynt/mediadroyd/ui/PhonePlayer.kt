@@ -365,6 +365,7 @@ fun PhonePlayer(
     DisposableEffect(engine) {
         fun publish() {
             PlayerWindow.playing = engine.isPlaying
+            com.hawkynt.mediadroyd.player.AndroidPreparing.playing = engine.isPlaying
             val size = engine.videoFormat
             PlayerWindow.aspect = PlaybackMath.pipAspect(size?.width ?: 0, size?.height ?: 0, size?.pixelAspect ?: 1f)
                 ?.let { (w, h) -> android.util.Rational(w, h) }
@@ -477,8 +478,9 @@ fun PhonePlayer(
         }
     }
     var controlsVisible by remember { mutableStateOf(false) }
-    // Per video: its own picture, else its folder's, else the household's (PlayerScreenState).
-    val picture = state.picture
+    // Per video: its own picture, else its folder's, else the household's (PlayerScreenState) — less what a film
+    // rendered ahead has baked in (#456).
+    val picture = state.shownPicture
     var playerView by remember { mutableStateOf<PlayerPanel?>(null) }
     LaunchedEffect(inPip) {
         if (inPip) playerView?.hideControls()
@@ -1224,6 +1226,9 @@ fun PhonePlayer(
     val check = pictureCheck(context, store)
     val offeredColorizers = rememberColorizers(context, store)
     val platform = object : PlayerPlatform {
+        // Films rendered ahead while the device charges and lies idle (#456).
+        override val preparations = com.hawkynt.mediadroyd.player.AndroidPreparing.of(context)
+
         // Intros and credits found by their sound: the app's FFmpeg and Chromaprint's fingerprint (SoundPrints).
         override fun soundPrint(location: String, closing: Boolean) =
             com.hawkynt.mediadroyd.data.SoundPrints.of(context, location, closing)

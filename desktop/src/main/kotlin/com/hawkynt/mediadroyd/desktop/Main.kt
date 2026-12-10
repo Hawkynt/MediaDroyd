@@ -68,6 +68,7 @@ fun main(args: Array<String>) = application {
     // The places media lives — this computer's folder and the network sources — and the files behind them.
     val secrets = remember { DesktopSecrets.forThisSystem(folder) }
     val places = remember { DesktopLibrary(store, secrets, keptFile = File(folder, "library.json")) }
+    remember(places) { DesktopPreparing.files = places::remoteFile }
     // The sources' passwords, connections and the SMB servers on the local network, for the shared sources section.
     val keeper = remember { DesktopSourceKeeper(places, secrets) }
     // The videos' lengths, tracks and stills, read by FFmpeg once and kept in the app-data folder.

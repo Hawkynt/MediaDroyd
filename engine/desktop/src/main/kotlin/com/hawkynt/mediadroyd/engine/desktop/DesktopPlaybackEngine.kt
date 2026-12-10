@@ -141,7 +141,9 @@ class DesktopPlaybackEngine(
         moveTo(PlaybackState.BUFFERING)
         val opened = try {
             // Read ahead once for everyone: the analysis taps the film's sound from it (SharedReads, #535).
-            readerOf(request.path, HardwareDecoding.candidates(softwareDecoding), readAhead = true)
+            // A film rendered ahead (#456) read in its place: its picture with the networks baked in, its sound and
+            // subtitles copied from it.
+            readerOf(request.prepared ?: request.path, HardwareDecoding.candidates(softwareDecoding), readAhead = true)
                 .also { SharedReads.put(request.path, it) }
         } catch (failed: Exception) {
             moveTo(PlaybackState.IDLE)
@@ -852,7 +854,7 @@ class DesktopPlaybackEngine(
      * anyway. A network source's file is not read twice over; there the events come as it plays.
      */
     private fun prefetch(track: AssTrack, index: Int) {
-        val path = openedPath ?: return
+        val path = openedRequest?.prepared ?: openedPath ?: return
         if (files(path) != null) return
         Thread({
             runCatching {

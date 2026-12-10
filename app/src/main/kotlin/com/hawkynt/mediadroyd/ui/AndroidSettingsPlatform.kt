@@ -29,6 +29,8 @@ import com.hawkynt.mediadroyd.ui.platform.SetupScreen
  */
 class AndroidSettingsPlatform(private val context: Context, private val store: StateStore) : SettingsPlatform {
     // Android tells headphones by the output itself; the actors' imitated voices need a desktop's graphics card.
+    override val preparations = com.hawkynt.mediadroyd.player.AndroidPreparing.of(context)
+
     override val offered: Set<PlatformSetting> =
         PlatformSetting.entries.toSet() - PlatformSetting.HEADPHONES_IN_USE - PlatformSetting.ORIGINAL_VOICES
 

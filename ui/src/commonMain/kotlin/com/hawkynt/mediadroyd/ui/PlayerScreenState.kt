@@ -49,6 +49,22 @@ class PlayerScreenState(
     /** The current video's picture: its own if one was saved, else its folder's, else the household's. */
     var picture by mutableStateOf(store.pictureFor(video))
 
+    /**
+     * The film rendered ahead (#456) the open video plays from, and the recipe baked into it; null where it plays from
+     * its own file.
+     */
+    var prepared by mutableStateOf<Pair<com.hawkynt.mediadroyd.player.PrepareRecipe, String>?>(null)
+
+    /** Whether the picture chosen since no longer matches the prepared file playing: the video's own file is wanted. */
+    val preparedOutdated: Boolean
+        get() = prepared?.let { com.hawkynt.mediadroyd.player.PrepareRecipe.of(picture) != it.first } ?: false
+
+    /**
+     * The picture the platform's stage draws: [picture], less what the prepared file playing has baked in already.
+     */
+    val shownPicture: com.hawkynt.mediadroyd.player.PictureAdjustment
+        get() = prepared?.takeIf { !preparedOutdated }?.first?.remaining(picture) ?: picture
+
     /** The folder or share whose picture the video takes, if any has one. */
     var pictureFolder by mutableStateOf(store.pictureFolderOf(video))
 
@@ -274,6 +290,7 @@ class PlayerScreenState(
         picture = store.pictureFor(video)
         pictureFolder = store.pictureFolderOf(video)
         subtitleLook = store.subtitleLookFor(video)
+        prepared = null
         error = null
         if (!demo && store.data.lastPlayed != video) {
             store.data.lastPlayed = video
@@ -356,13 +373,15 @@ class PlayerScreenState(
 
         /**
          * What to open for [video]: from [startMs], with the subtitle and sound files beside it ([sidecars], each
-         * with its location), starting in the household's [audioLanguage] where it has a sound in it.
+         * with its location), starting in the household's [audioLanguage] where it has a sound in it; its picture from
+         * the film rendered ahead at [prepared] where there is one (#456).
          */
         fun request(
             video: String,
             sidecars: List<Pair<Sidecars.Sidecar, String>>,
             startMs: Long,
             audioLanguage: String,
+            prepared: String? = null,
         ): MediaRequest {
             val (subtitles, audio) = sidecars.partition { (sidecar, _) -> sidecar.kind == Sidecars.Kind.SUBTITLES }
             return MediaRequest(
@@ -375,6 +394,7 @@ class PlayerScreenState(
                 audio = audio.map { it.second },
                 startMs = startMs,
                 audioLanguage = audioLanguage,
+                prepared = prepared,
             )
         }
     }

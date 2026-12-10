@@ -214,8 +214,8 @@ fun DesktopPlayer(
     // as the player opens.
     remember { ShaderFolder.load(ShaderFolder.of(store.state.data.settings.shaderFolder, AppFolder.current())) }
     // The picture this video plays with: its own (its shape and colour system with it), else its folder's, else the
-    // household's (FolderDefaults), as on the phone.
-    val picture = state.picture
+    // household's (FolderDefaults), as on the phone — less what a film rendered ahead has baked in (#456).
+    val picture = state.shownPicture
     // The setup of the screen the window is on (a lens, a projector).
     var screenSetup by remember { mutableStateOf(store.screenSetup(screen().key)) }
     var canvas by remember { mutableStateOf(IntSize.Zero) }
@@ -386,7 +386,7 @@ fun DesktopPlayer(
             val showing = pattern
             if (showing != null && canvas.width > 0 && canvas.height > 0 && stage.ready) {
                 val setup = store.screenSetup(screen().key)
-                val look = listOf(showing, canvas, state.picture, setup)
+                val look = listOf(showing, canvas, state.shownPicture, setup)
                 if (look != lastLook) {
                     lastLook = look
                     lastShown = null
@@ -412,7 +412,7 @@ fun DesktopPlayer(
                 }
             } else engine.moment(aheadMs, refresh.periodNs)?.let { moment ->
                 // The picture as shown: smoothed where Even frames finds no even rate (EvenFrames).
-                val chosen = evenFrames.shown(state.picture)
+                val chosen = evenFrames.shown(state.shownPicture)
                 val fit = state.fit
                 val raw = moment.shown
                 val nowMs = System.currentTimeMillis()
@@ -659,7 +659,10 @@ fun DesktopPlayer(
     LaunchedEffect(Unit) { focus.requestFocus() }
     // The screen stays on while a video plays — from the window's thread, which Windows ties the state to.
     val keeper = remember { ScreenKeeper.forThisSystem() }
-    LaunchedEffect(isPlaying) { keeper.keepOn(isPlaying) }
+    LaunchedEffect(isPlaying) {
+        keeper.keepOn(isPlaying)
+        DesktopPreparing.playing = isPlaying
+    }
     DisposableEffect(keeper) { onDispose { keeper.close() } }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -721,6 +724,9 @@ fun DesktopPlayer(
         withContext(Dispatchers.Default) { PictureTrial.check(candidate, trial, say) }
     }
     val platform = object : PlayerPlatform {
+        // Films rendered ahead on this computer while no film plays (#456).
+        override val preparations = DesktopPreparing.of(AppFolder.current())
+
         // Intros and credits found by their sound: FFmpeg's decoding and Chromaprint's fingerprint (SoundPrints).
         override fun soundPrint(location: String, closing: Boolean) =
             com.hawkynt.mediadroyd.engine.desktop.SoundPrints.of(location, places.remoteFile(location), closing)

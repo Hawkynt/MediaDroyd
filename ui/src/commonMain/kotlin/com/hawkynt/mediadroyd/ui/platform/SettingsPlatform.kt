@@ -72,6 +72,9 @@ interface SettingsPlatform {
     /** What the household should know about the original voices on this computer (#533), e.g. no graphics card. */
     val originalVoicesNote: String? get() = null
 
+    /** The films rendered ahead (#456), listed with the room they take; null where this platform renders none. */
+    val preparations: com.hawkynt.mediadroyd.ui.Preparations? get() = null
+
     /** This device's memory in bytes, the decoded pictures' ceiling (DecodedBuffer.ceilingBytes) comes from. */
     val memoryBytes: Long get() = 0
 
