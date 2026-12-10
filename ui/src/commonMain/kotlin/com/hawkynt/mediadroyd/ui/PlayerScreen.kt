@@ -123,6 +123,9 @@ interface PlayerPlatform {
     /** A line for the platform's diagnostics log (how the hearing and the voice keep up); nowhere by default. */
     fun log(message: String) {}
 
+    /** The films rendered ahead (#456), where this platform renders them; null where it does not. */
+    val preparations: Preparations? get() = null
+
     /** The folder [download]'s files are kept in (models fetched when chosen); null where this build keeps none. */
     fun modelFolder(download: NeuralModels.Download): java.io.File? = null
 
@@ -305,12 +308,36 @@ fun PlayerScreen(state: PlayerScreenState, platform: PlayerPlatform, modifier: M
         }
         state.sidecars = sidecars
         val startMs = session.begin(chapters)
+        // The film rendered ahead with this very picture (#456), where there is one: its picture played instead.
+        val prepared = platform.preparations?.let { preparations ->
+            val picture = state.picture
+            withContext(Dispatchers.IO) {
+                runCatching { preparations.ready(playable.videoPath, picture) }.getOrNull()
+            }?.let { file -> com.hawkynt.mediadroyd.player.PrepareRecipe.of(picture)?.let { it to file.path } }
+        }
+        state.prepared = prepared
         runCatching {
             platform.open(
                 PlayerScreenState.request(
-                    playable.videoPath, sidecars, startMs, state.store.data.settings.audioLanguage,
+                    playable.videoPath, sidecars, startMs, state.store.data.settings.audioLanguage, prepared?.second,
                 ),
             )
+        }.onFailure { state.error = it.message ?: it.toString() }
+    }
+
+    // A picture chosen that the prepared file playing does not carry: the video's own file again, from where it is.
+    LaunchedEffect(state.preparedOutdated) {
+        if (!state.preparedOutdated) return@LaunchedEffect
+        val playing = engine.isPlaying
+        state.prepared = null
+        runCatching {
+            platform.open(
+                PlayerScreenState.request(
+                    session.current.videoPath, state.sidecars, engine.positionMs,
+                    state.store.data.settings.audioLanguage,
+                ),
+            )
+            if (playing) engine.play()
         }.onFailure { state.error = it.message ?: it.toString() }
     }
 
@@ -1045,7 +1072,12 @@ private fun Gear(state: PlayerScreenState, platform: PlayerPlatform, modifier: M
             RepeatChoice(state.session.repeat) { state.session.repeat = it }
         },
         afterPictureSize = { with(platform) { GearAfterPictureSize() } },
-        pictureEnd = { with(platform) { GearEnd() } },
+        pictureEnd = {
+            with(platform) { GearEnd() }
+            platform.preparations?.let { preparations ->
+                PrepareRows(preparations, state.session.current.videoPath, state.session.current.title, state.picture)
+            }
+        },
         sound = {
             with(platform) { GearSound() }
             VoiceOverRows(

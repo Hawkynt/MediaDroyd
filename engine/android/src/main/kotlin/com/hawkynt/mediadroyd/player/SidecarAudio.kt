@@ -8,6 +8,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.FilteringMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.common.C
@@ -26,9 +27,10 @@ import androidx.media3.extractor.ExtractorsFactory
 /**
  * The audio files beside a video, as a [MediaItem]'s tag: the player merges each in as one more source,
  * so their tracks sit in the audio picker beside the file's own. Subtitle files go the way Media3 has
- * for them, as the item's subtitle configurations.
+ * for them, as the item's subtitle configurations. [prepared]: a film rendered ahead (#456) whose picture plays
+ * instead of the video's own — the video's sound and subtitles still from the video.
  */
-data class SidecarAudio(val locations: List<String>)
+data class SidecarAudio(val locations: List<String>, val prepared: String? = null)
 
 /**
  * Builds an item's sources with [inner], then merges in the audio files its [SidecarAudio] tag names,
@@ -52,8 +54,10 @@ class SidecarAudioSourceFactory(
     override fun getSupportedTypes(): IntArray = inner.supportedTypes
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-        val main = inner.createMediaSource(mediaItem)
-        val audio = (mediaItem.localConfiguration?.tag as? SidecarAudio)?.locations.orEmpty()
+        val tag = mediaItem.localConfiguration?.tag as? SidecarAudio
+        val main = tag?.prepared?.let { prepared(it, inner.createMediaSource(mediaItem)) }
+            ?: inner.createMediaSource(mediaItem)
+        val audio = tag?.locations.orEmpty()
         if (audio.isEmpty()) return main
         val sources = audio.map { location ->
             ProgressiveMediaSource.Factory(dataSource, EXTRACTORS)
@@ -61,6 +65,15 @@ class SidecarAudioSourceFactory(
         }
         return MergingMediaSource(main, *sources.toTypedArray())
     }
+
+    /**
+     * The prepared file's picture (it holds nothing else) merged with the video's sound and subtitles: the video's own
+     * picture filtered out, so the player has one picture to choose.
+     */
+    private fun prepared(location: String, video: MediaSource): MediaSource = MergingMediaSource(
+        ProgressiveMediaSource.Factory(dataSource, EXTRACTORS).createMediaSource(MediaItem.fromUri(playableUri(location))),
+        FilteringMediaSource(video, setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT)),
+    )
 
     private companion object {
         /**

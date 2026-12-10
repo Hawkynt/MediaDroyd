@@ -560,6 +560,10 @@ fun SettingsScreen(
             )
         }
 
+        platform.preparations?.let {
+            Spacer(Modifier.height(16.dp))
+            PreparedSection(it)
+        }
         Spacer(Modifier.height(16.dp))
         BackupSection(store, onRestored = onSourcesChanged)
         Spacer(Modifier.height(32.dp))

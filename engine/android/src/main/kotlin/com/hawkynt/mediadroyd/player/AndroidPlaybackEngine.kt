@@ -399,7 +399,7 @@ class AndroidPlaybackEngine(
                             .build()
                     },
                 )
-                .setTag(SidecarAudio(request.audio))
+                .setTag(SidecarAudio(request.audio, request.prepared))
                 .build(),
         )
         skipping = false
