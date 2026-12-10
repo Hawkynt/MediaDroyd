@@ -1,6 +1,7 @@
 package com.hawkynt.mediadroyd.library
 
 import com.hawkynt.mediadroyd.imaging.ImageFormats
+import com.hawkynt.mediadroyd.library.disc.DiscTitles
 import com.hawkynt.mediadroyd.nfo.ArtKind
 import com.hawkynt.mediadroyd.nfo.EditDecisionList
 import com.hawkynt.mediadroyd.nfo.EdlSkips
@@ -23,7 +24,8 @@ import java.io.File
  * Turns a library root folder into a [Library] by walking it the way a collector
  * organizes disks: a folder with a `tvshow.nfo` or `Season NN` subfolders is a
  * show, a folder with a `movie.nfo`, a single video or one multi-part movie is a movie, and
- * any other loose video that is not an episode is a movie too. Trailers and samples are skipped.
+ * any other loose video that is not an episode is a movie too. Trailers and samples are skipped. A ripped disc — a
+ * folder holding `VIDEO_TS` or `BDMV`, or a disc image (`.iso`) — is one movie, never the files inside it.
  *
  * Everything goes through [FsFile], so the same scan reads the device and every network or cloud
  * source, and runs — and is tested — as plain JVM code, no Android, no storage framework.
@@ -128,8 +130,14 @@ object LibraryScanner {
     ) {
         val children = dir.listFiles()?.filter { !it.name.startsWith(".") } ?: return
         val files = children.filter { it.isFile }
-        val subDirs = children.filter { it.isDirectory }
+        val structure = children.filter { it.isDirectory && DiscTitles.isDiscStructure(it.name) }
+        val subDirs = children.filter { it.isDirectory } - structure.toSet()
 
+        if (DiscTitles.isDiscFolder(structure.map { it.name })) {
+            movies.add(parseDiscFolder(dir, files, structure))
+            found()
+            return
+        }
         if (isShowDirectory(files, subDirs)) {
             parseShow(dir, files, subDirs)?.let { shows.add(it) }
             found()
@@ -407,6 +415,50 @@ object LibraryScanner {
     }
 
     // ----- movies --------------------------------------------------------------------------------
+
+    /**
+     * A ripped disc's folder as one movie, played by the folder's location: named by its NFO — `movie.nfo` beside
+     * the disc, or Kodi's `VIDEO_TS/VIDEO_TS.nfo` or `BDMV/index.nfo` inside it — else by the folder's name, with the
+     * folder's art.
+     */
+    private fun parseDiscFolder(dir: FsFile, files: List<FsFile>, structure: List<FsFile>): Movie {
+        val names = files.map { it.name }
+        val inner = structure.flatMap { it.listFiles().orEmpty() }
+        val nfoFile = files.firstOrNull { it.name.equals("movie.nfo", ignoreCase = true) }
+            ?: inner.firstOrNull { it.name.equals("VIDEO_TS.nfo", ignoreCase = true) }
+            ?: inner.firstOrNull { it.name.equals("index.nfo", ignoreCase = true) }
+        val info = nfoFile?.readTextSafe()?.let { runCatching { parseMovieNfo(it) }.getOrNull() }
+        val name = ReleaseName.parse(dir.name)
+        val art = findArt(names)
+        // The disc's size is that of its videos: DVD's VOBs, Blu-ray's STREAM folder.
+        val streams = inner.firstOrNull { it.isDirectory && it.name.equals("STREAM", ignoreCase = true) }
+            ?.listFiles().orEmpty()
+        val size = (inner.filter { it.isFile } + streams).sumOf { it.length() }
+        return Movie(
+            title = info?.title ?: name.title,
+            year = info?.year ?: name.year,
+            genres = info?.genres ?: emptyList(),
+            path = dir.path,
+            posterPath = art[ArtKind.Poster]?.let { dir.child(it).path },
+            minAge = minAgeOf(info?.mpaa),
+            fanartPath = art[ArtKind.Fanart]?.let { dir.child(it).path },
+            videoPath = dir.path,
+            plot = info?.plot,
+            runtimeMinutes = info?.runtimeMinutes,
+            cast = info?.cast?.map { it.name } ?: emptyList(),
+            playcount = info?.playcount ?: 0,
+            audioLanguages = info?.audioLanguages ?: emptyList(),
+            subtitleLanguages = info?.subtitleLanguages ?: emptyList(),
+            quality = Quality.of(info?.streamDetails),
+            rating = info?.rating,
+            addedMs = info?.dateAddedMs ?: dir.addedTime(),
+            directors = info?.directors ?: emptyList(),
+            studios = info?.studios ?: emptyList(),
+            premiered = info?.premiered,
+            trailerPath = trailerOf(dir.name, files, wholeFolder = true),
+            sizeBytes = size.takeIf { it > 0 },
+        )
+    }
 
     private fun parseMovieFolder(dir: FsFile, files: List<FsFile>): Movie? {
         val videos = files.filter { isVideo(it) && !isExtra(it) }

@@ -7,6 +7,7 @@ import com.hawkynt.mediadroyd.library.LibraryScanner
 import com.hawkynt.mediadroyd.library.LocalFile
 import com.hawkynt.mediadroyd.library.Source
 import com.hawkynt.mediadroyd.library.SourceKind
+import com.hawkynt.mediadroyd.library.disc.DiscTitles
 import com.hawkynt.mediadroyd.sources.SourceFiles
 import java.io.File
 
@@ -89,6 +90,13 @@ class DesktopLibrary(
     /** The file at [location] when a network source holds it; null for this computer's own files. */
     fun remoteFile(location: String): FsFile? =
         if (File(location).isAbsolute) null else files.resolve(sources, location)
+
+    /**
+     * What plays for [location]: [remoteFile], with a ripped disc — a folder holding `VIDEO_TS` or `BDMV`, or an
+     * `.iso`, here or on a network source — turned into its main title (DiscTitles); null for this computer's own
+     * files that are no disc.
+     */
+    fun playable(location: String): FsFile? = DiscTitles.resolve(location, ::remoteFile)
 
     override fun close() = files.close()
 

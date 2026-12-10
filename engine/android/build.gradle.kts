@@ -29,9 +29,12 @@ tasks.withType<Test>().configureEach {
             "**/AssRoutingTest*",
             "**/TeletextRoutingTest*",
             "**/SecondSubtitlesTest*",
+            "**/DiscRoutingTest*",
         )
         failOnNoDiscoveredTests = false
     }
+    // The discs :core:library's tests read (its src/test/make-disc-fixtures.sh), for the disc extractors' tests.
+    systemProperty("discFixtures", rootProject.file("core/library/src/test/resources/disc").path)
     // Robolectric's Android 16 sandbox reaches into these JDK internals.
     jvmArgs(
         "--add-exports=java.base/jdk.internal.access=ALL-UNNAMED",

@@ -4,6 +4,7 @@ import com.hawkynt.mediadroyd.engine.PlaybackReport
 import com.hawkynt.mediadroyd.engine.Track
 import com.hawkynt.mediadroyd.engine.TrackFormat
 import com.hawkynt.mediadroyd.library.FsFile
+import com.hawkynt.mediadroyd.library.disc.DiscTitleFile
 import com.hawkynt.mediadroyd.player.AssEvents
 import com.hawkynt.mediadroyd.player.AssFonts
 import com.hawkynt.mediadroyd.player.ReplayGain
@@ -114,8 +115,10 @@ class MediaReader(
      */
     class AssEvent(val startMs: Long, val durationMs: Long, val data: String, val second: Boolean = false)
 
-    // A file from a network source is read through FsInput; a local one by FFmpeg itself.
+    // A file from a network source is read through FsInput; a local one by FFmpeg itself. A disc's title
+    // (DiscTitleFile) is read through FsInput wherever the disc is, its streams named by the disc's own tables.
     private val input: FsInput? = from?.let(::FsInput)
+    private val disc = (from as? DiscTitleFile)?.title
     private val format: AVFormatContext = if (input == null) {
         AVFormatContext(null)
     } else {
@@ -298,7 +301,7 @@ class MediaReader(
             error("cannot open $path")
         }
         check(avformat.avformat_find_stream_info(format, null as PointerPointer<*>?) >= 0) { "no streams in $path" }
-        durationMs = if (format.duration() > 0) format.duration() / 1000 else 0
+        durationMs = disc?.durationMs ?: if (format.duration() > 0) format.duration() / 1000 else 0
         videoIndex = best(avutil.AVMEDIA_TYPE_VIDEO)
         audioIndex = best(avutil.AVMEDIA_TYPE_AUDIO)
         tracks = (0 until format.nb_streams()).mapNotNull { i ->
@@ -310,6 +313,7 @@ class MediaReader(
                 else -> return@mapNotNull null
             }
             val language = avutil.av_dict_get(stream.metadata(), "language", null, 0)?.value()?.string
+                ?.takeIf { it != "und" } ?: disc?.languageOf(stream.id())
             val title = avutil.av_dict_get(stream.metadata(), "title", null, 0)?.value()?.string
             // A teletext stream: a track for each subtitle page its descriptor lists, none for the rest.
             teletextPages(i)?.map { page ->

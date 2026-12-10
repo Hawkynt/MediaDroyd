@@ -40,12 +40,16 @@ object SpeechReads {
 
     private fun own(context: Context, location: String, fromMs: Long): FilmSound.Stream? {
         if (!FfmpegDemuxer.isAvailable()) return null
-        val local = if (location.startsWith("/")) runCatching { RandomAccessFile(location, "r") }.getOrNull() else null
+        val local = if (SourceAccess.isDeviceFile(location)) {
+            runCatching { RandomAccessFile(location, "r") }.getOrNull()
+        } else {
+            null
+        }
         return try {
             val input = when {
                 local != null -> FfmpegInputs.local(local)
-                location.startsWith("/") -> return null
-                else -> FfmpegInputs.remote(SourceAccess.resolve(context, location) ?: return null)
+                SourceAccess.isDeviceFile(location) -> return null
+                else -> FfmpegInputs.remote(SourceAccess.playable(context, location) ?: return null)
             }
             val demuxer = FfmpegDemuxer.open(input) ?: run {
                 runCatching { local?.close() }

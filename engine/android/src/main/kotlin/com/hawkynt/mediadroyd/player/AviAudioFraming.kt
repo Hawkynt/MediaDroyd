@@ -55,8 +55,13 @@ object AviAudioFraming {
         override fun createExtractors(): Array<Extractor> = wrap(media3().createExtractors(), null, withTeletext)
 
         // Whichever takes the file, its sound copied for the analysis on the way (SoundCopies, #535).
+        // A ripped disc's title only by the extractor for its kind (DiscExtractors).
         override fun createExtractors(uri: Uri, responseHeaders: Map<String, List<String>>): Array<Extractor> =
-            (wrap(media3().createExtractors(uri, responseHeaders), uri, withTeletext) + FfmpegExtractor(uri, remote))
+            (
+                DiscExtractors.of(uri, remote, withTeletext)?.let { arrayOf(RecordingExtractor(it, uri.toString())) }
+                    ?: (wrap(media3().createExtractors(uri, responseHeaders), uri, withTeletext) +
+                        FfmpegExtractor(uri, remote))
+                )
                 .map { SoundCopies.tapping(it, uri.toString()) }.toTypedArray()
     }
 

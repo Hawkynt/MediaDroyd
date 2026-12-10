@@ -36,12 +36,16 @@ object SoundPrints {
 
     // The sound through the app's own FFmpeg: its demuxers and decoders, resampled to one channel.
     private fun byFfmpeg(context: Context, location: String, closing: Boolean): IntroCredits.SoundPrint? {
-        val local = if (location.startsWith("/")) runCatching { RandomAccessFile(location, "r") }.getOrNull() else null
+        val local = if (SourceAccess.isDeviceFile(location)) {
+            runCatching { RandomAccessFile(location, "r") }.getOrNull()
+        } else {
+            null
+        }
         return try {
             val input = when {
                 local != null -> FfmpegInputs.local(local)
-                location.startsWith("/") -> return null
-                else -> FfmpegInputs.remote(SourceAccess.resolve(context, location) ?: return null)
+                SourceAccess.isDeviceFile(location) -> return null
+                else -> FfmpegInputs.remote(SourceAccess.playable(context, location) ?: return null)
             }
             val demuxer = FfmpegDemuxer.open(input) ?: return null
             try {
@@ -69,7 +73,7 @@ object SoundPrints {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         return try {
-            val remote = if (location.startsWith("/")) null else SourceAccess.resolve(context, location)
+            val remote = if (SourceAccess.isDeviceFile(location)) null else SourceAccess.playable(context, location)
             if (remote == null) {
                 extractor.setDataSource(location)
             } else {

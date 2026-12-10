@@ -32,7 +32,7 @@ object FileReport {
             MetadataRetriever.Builder(context, MediaItem.fromUri(playableUri(location)))
                 .setMediaSourceFactory(
                     DefaultMediaSourceFactory(
-                        SourceDataSource.Factory(context) { SourceAccess.resolve(context, it) },
+                        SourceDataSource.Factory(context) { SourceAccess.playable(context, it) },
                         AviAudioFraming.extractors,
                     ),
                 )

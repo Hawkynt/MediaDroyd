@@ -94,7 +94,7 @@ private fun AppShell(store: StateStore, demo: Boolean) {
     remember(store) {
         val app = context.applicationContext
         SourceAccess.sources = { store.sources }
-        com.hawkynt.mediadroyd.player.AviAudioFraming.remote = { SourceAccess.resolve(app, it) }
+        com.hawkynt.mediadroyd.player.AviAudioFraming.remote = { SourceAccess.playable(app, it) }
         com.hawkynt.mediadroyd.player.ownedLocation = { Source.owning(store.sources, it) != null }
     }
     // The mpv user shaders of the folder picked in Settings, read once off the main thread (MpvShaderFolder).

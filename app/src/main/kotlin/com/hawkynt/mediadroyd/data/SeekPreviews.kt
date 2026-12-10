@@ -140,8 +140,12 @@ class SeekPreviews private constructor(context: Context) {
 
         private fun androidFrame(atMs: Long): Bitmap? {
             val opened = retriever ?: run {
-                val remote = if (videoPath.startsWith("/")) null else SourceAccess.resolve(appContext, videoPath)
-                if (!videoPath.startsWith("/") && remote == null) return null
+                val remote = if (SourceAccess.isDeviceFile(videoPath)) {
+                    null
+                } else {
+                    SourceAccess.playable(appContext, videoPath)
+                }
+                if (!SourceAccess.isDeviceFile(videoPath) && remote == null) return null
                 MediaMetadataRetriever().also { fresh ->
                     retriever = fresh
                     if (remote == null) fresh.setDataSource(videoPath) else fresh.setDataSource(FsMediaDataSource(remote))
@@ -161,10 +165,10 @@ class SeekPreviews private constructor(context: Context) {
         private fun ffmpegFrame(atMs: Long): Bitmap? {
             if (!FfmpegDemuxer.isAvailable()) return null
             val opened = demuxer ?: run {
-                val input = if (videoPath.startsWith("/")) {
+                val input = if (SourceAccess.isDeviceFile(videoPath)) {
                     FfmpegInputs.local(RandomAccessFile(videoPath, "r").also { local = it })
                 } else {
-                    FfmpegInputs.remote(SourceAccess.resolve(appContext, videoPath) ?: return null)
+                    FfmpegInputs.remote(SourceAccess.playable(appContext, videoPath) ?: return null)
                 }
                 FfmpegDemuxer.open(input)?.also { demuxer = it } ?: return null
             }

@@ -257,7 +257,7 @@ fun PhonePlayer(
                 bufferValue = settings.bufferValue,
             ),
             tuning,
-            files = { com.hawkynt.mediadroyd.data.SourceAccess.resolve(context, it) },
+            files = { com.hawkynt.mediadroyd.data.SourceAccess.playable(context, it) },
             // A filtered picture runs a few frames behind; counted by the video's own frame rate.
             pictureLatencyMs = { frameRate ->
                 PlaybackMath.pictureLatencyMs(
@@ -278,7 +278,7 @@ fun PhonePlayer(
             context,
             handover,
             engine,
-            files = { com.hawkynt.mediadroyd.data.SourceAccess.resolve(context, it) },
+            files = { com.hawkynt.mediadroyd.data.SourceAccess.playable(context, it) },
             describe = { path -> queue.firstOrNull { it.videoPath == path }?.title },
             onFailure = { code ->
                 castingTo = null

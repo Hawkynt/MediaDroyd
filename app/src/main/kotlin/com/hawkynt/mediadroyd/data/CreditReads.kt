@@ -35,12 +35,16 @@ object CreditReads {
         if (!AndroidNeural.loaded || !FfmpegDemuxer.isAvailable()) return null
         if (handle == 0L) handle = NativeText.open(context.assets, "models/${NeuralModels.PPOCR.folder}", false)
         if (handle == 0L) return null
-        val local = if (location.startsWith("/")) runCatching { RandomAccessFile(location, "r") }.getOrNull() else null
+        val local = if (SourceAccess.isDeviceFile(location)) {
+            runCatching { RandomAccessFile(location, "r") }.getOrNull()
+        } else {
+            null
+        }
         try {
             val input = when {
                 local != null -> FfmpegInputs.local(local)
-                location.startsWith("/") -> return null
-                else -> FfmpegInputs.remote(SourceAccess.resolve(context, location) ?: return null)
+                SourceAccess.isDeviceFile(location) -> return null
+                else -> FfmpegInputs.remote(SourceAccess.playable(context, location) ?: return null)
             }
             val demuxer = FfmpegDemuxer.open(input) ?: return null
             try {

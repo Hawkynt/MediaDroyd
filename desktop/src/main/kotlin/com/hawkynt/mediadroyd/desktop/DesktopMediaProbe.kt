@@ -93,7 +93,7 @@ class DesktopMediaProbe(private val places: DesktopLibrary, private val folder: 
     }
 
     private fun probe(video: String): Entry? {
-        val facts = MediaProbe.read(video, places.remoteFile(video)) ?: return null
+        val facts = MediaProbe.read(video, places.playable(video)) ?: return null
         if (facts.streams.isEmpty()) return null
         return Entry(
             facts.durationMs,
@@ -115,7 +115,7 @@ class DesktopMediaProbe(private val places: DesktopLibrary, private val folder: 
     }.getOrNull()
 
     private fun extract(video: String, target: File): File? = runCatching {
-        val picture = MediaReader(video, places.remoteFile(video), decoders = emptyList()).use { reader ->
+        val picture = MediaReader(video, places.playable(video), decoders = emptyList()).use { reader ->
             if (reader.width <= 0) return null
             reader.seek(if (reader.durationMs > 0) reader.durationMs / 10 else 1_000)
             generateSequence { reader.read() }.take(MAX_ITEMS).filterIsInstance<MediaReader.Picture>().firstOrNull()

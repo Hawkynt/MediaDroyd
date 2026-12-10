@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.ParserException
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
@@ -16,6 +17,9 @@ import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
 import com.hawkynt.mediadroid.ffmpeg.FfmpegDemuxer
 import com.hawkynt.mediadroyd.library.FsFile
+import com.hawkynt.mediadroyd.library.disc.BluRay
+import com.hawkynt.mediadroyd.library.disc.DiscTitleFile
+import com.hawkynt.mediadroyd.library.disc.TransportStreams
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -25,12 +29,17 @@ import java.nio.ByteBuffer
  * own extractors recognised it — ASF/WMV, RealMedia, DV, NUT, MXF and the like. FFmpeg reads the file
  * itself, with the random access its demuxers need; Media3's [ExtractorInput] is only advanced along
  * with it, so Media3 still sees how far loading got and stops buffering in time.
+ *
+ * A Blu-ray title ([disc], disc.DiscTitles) is read as one transport stream; its streams get their languages from the
+ * playlist's stream table, matched through the clip's program map, and its PGS subtitles go to Media3 as whole
+ * display sets (the caller parses them: SubtitleTranscodingExtractor).
  */
 @OptIn(UnstableApi::class)
 class FfmpegExtractor(
     private val uri: Uri?,
     /** The file behind a network location; local files are read directly. */
     private val remote: (String) -> FsFile? = { null },
+    private val disc: DiscTitleFile? = null,
 ) : Extractor {
 
     private lateinit var output: ExtractorOutput
@@ -43,6 +52,8 @@ class FfmpegExtractor(
     private var buffer: ByteBuffer = ByteBuffer.allocateDirect(INITIAL_BUFFER)
     private val packet = FfmpegDemuxer.Packet()
     private val sample = ParsableByteArray()
+    // A PGS display set gathered per stream until its end segment, with its first segment's time.
+    private val pgs = HashMap<Int, Pair<Long, java.io.ByteArrayOutputStream>>()
 
     override fun sniff(input: ExtractorInput): Boolean = demuxer != null || open()
 
@@ -70,6 +81,10 @@ class FfmpegExtractor(
             ?: lastTimeUs[packet.streamIndex]
             ?: 0L
         lastTimeUs[packet.streamIndex] = timeUs
+        if (packet.streamIndex in pgsStreams) {
+            displaySet(track, packet.streamIndex, timeUs, data)
+            return Extractor.RESULT_CONTINUE
+        }
         if (sample.capacity() < packet.size) sample.reset(ByteArray(packet.size * 3 / 2))
         data.get(sample.data, 0, packet.size)
         sample.setPosition(0)
@@ -81,6 +96,7 @@ class FfmpegExtractor(
 
     override fun seek(position: Long, timeUs: Long) {
         pendingSeekUs = timeUs
+        pgs.clear()
     }
 
     override fun release() {
@@ -93,6 +109,10 @@ class FfmpegExtractor(
     private fun open(): Boolean {
         if (!FfmpegDemuxer.isAvailable()) return false
         val uri = uri ?: return false
+        disc?.let { title ->
+            demuxer = runCatching { FfmpegDemuxer.open(FfmpegInputs.remote(title)) }.getOrNull() ?: return false
+            return true
+        }
         // Anything but a plain file — a share, a WebDAV folder, a cloud document — is read through its source.
         if (uri.scheme != null && uri.scheme != "file") return openRemote(uri)
         val path = uri.takeIf { it.scheme == null || it.scheme == "file" }?.path ?: return false
@@ -118,7 +138,22 @@ class FfmpegExtractor(
     /** Declares the streams Media3 can be given and how seeking works. */
     private fun declare(demuxer: FfmpegDemuxer, inputLength: Long) {
         uri?.let { location -> demuxer.formatName()?.let { DemuxerLog.record(location.toString(), "ffmpeg:$it") } }
-        for (stream in demuxer.streams()) {
+        val streams = demuxer.streams()
+        val discLanguages = discLanguages(streams)
+        for (stream in streams) {
+            if (stream.kind == FfmpegDemuxer.KIND_SUBTITLE && stream.codecName == PGS && disc != null) {
+                pgsStreams += stream.index
+                tracks[stream.index] = output.track(stream.index, C.TRACK_TYPE_TEXT).also {
+                    it.format(
+                        Format.Builder()
+                            .setId(stream.index)
+                            .setSampleMimeType(MimeTypes.APPLICATION_PGS)
+                            .setLanguage(discLanguages[stream.index] ?: stream.language)
+                            .build(),
+                    )
+                }
+                continue
+            }
             val mapping = DemuxedTrack.map(stream.kind, stream.codecName, stream.parameters, stream.decoderName)
                 ?: continue
             val type = if (stream.kind == DemuxedTrack.VIDEO) C.TRACK_TYPE_VIDEO else C.TRACK_TYPE_AUDIO
@@ -127,7 +162,7 @@ class FfmpegExtractor(
                 .setSampleMimeType(mapping.mimeType)
                 .setCodecs(stream.codecName)
                 .setInitializationData(mapping.initializationData)
-                .setLanguage(stream.language)
+                .setLanguage(discLanguages[stream.index] ?: stream.language)
                 .setSelectionFlags(if (stream.isDefault) C.SELECTION_FLAG_DEFAULT else 0)
                 .setAverageBitrate(stream.bitRate.toIntOrUnset())
                 .apply {
@@ -171,6 +206,45 @@ class FfmpegExtractor(
         }
     }
 
+    private val pgsStreams = HashSet<Int>()
+
+    /** A disc title's languages by FFmpeg's stream index, through the clip's program map (TransportStreams). */
+    private fun discLanguages(streams: Array<FfmpegDemuxer.Stream>): Map<Int, String> {
+        val disc = disc ?: return emptyMap()
+        val kinds = streams.map {
+            when (it.kind) {
+                FfmpegDemuxer.KIND_AUDIO -> TransportStreams.Kind.AUDIO
+                FfmpegDemuxer.KIND_SUBTITLE -> TransportStreams.Kind.SUBTITLE
+                else -> TransportStreams.Kind.OTHER
+            }
+        }
+        return TransportStreams.languages(TransportStreams.program(disc, BluRay.PACKET), disc.title, kinds)
+    }
+
+    /** A PGS segment added to its display set; the set goes to Media3 as one sample once its end segment arrives. */
+    private fun displaySet(track: TrackOutput, stream: Int, timeUs: Long, data: ByteBuffer) {
+        val bytes = ByteArray(packet.size)
+        data.get(bytes, 0, packet.size)
+        val (startUs, set) = pgs.getOrPut(stream) { timeUs to java.io.ByteArrayOutputStream() }
+        set.write(bytes)
+        if (!endsDisplaySet(bytes)) return
+        pgs.remove(stream)
+        val whole = set.toByteArray()
+        track.sampleData(ParsableByteArray(whole), whole.size)
+        track.sampleMetadata(startUs, C.BUFFER_FLAG_KEY_FRAME, whole.size, 0, null)
+    }
+
+    /** Whether the PGS segments in [bytes] (type, 16-bit length, data) end with an end-of-display-set segment. */
+    private fun endsDisplaySet(bytes: ByteArray): Boolean {
+        var at = 0
+        var last = -1
+        while (at + 3 <= bytes.size) {
+            last = bytes[at].toInt() and 0xff
+            at += 3 + (((bytes[at + 1].toInt() and 0xff) shl 8) or (bytes[at + 2].toInt() and 0xff))
+        }
+        return last == PGS_END
+    }
+
     /** Advances Media3's input to where FFmpeg has read to, at most a chunk at a time. */
     private fun follow(input: ExtractorInput, position: Long) {
         val ahead = position - input.position
@@ -184,5 +258,7 @@ class FfmpegExtractor(
     private companion object {
         const val INITIAL_BUFFER = 1 shl 20
         const val FOLLOW_CHUNK = 1 shl 20
+        const val PGS = "hdmv_pgs_subtitle"
+        const val PGS_END = 0x80
     }
 }
