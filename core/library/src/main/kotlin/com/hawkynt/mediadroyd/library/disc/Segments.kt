@@ -9,7 +9,7 @@ import java.io.InputStream
  */
 data class Segment(val file: FsFile?, val offset: Long, val length: Long)
 
-/** Bytes laid end to end from [segments], read from [start] on: one stream per segment, each opened as it is reached. */
+/** Bytes laid end to end from [segments], read from [start] on: one stream a segment, each opened as it is reached. */
 internal class SegmentStream(private val segments: List<Segment>, start: Long) : InputStream() {
     private var index = 0
     private var within = 0L

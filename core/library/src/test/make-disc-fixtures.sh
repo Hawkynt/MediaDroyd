@@ -64,6 +64,9 @@ mkdir -p "$out/bd/PLAYLIST" "$out/bd/CLIPINF"
 cp BD/BDMV/index.bdmv BD/BDMV/MovieObject.bdmv "$out/bd/"
 cp BD/BDMV/PLAYLIST/*.mpls "$out/bd/PLAYLIST/"
 cp BD/BDMV/CLIPINF/*.clpi "$out/bd/CLIPINF/"
+# The start of the main clip, for its program map.
+head -c $((192 * 64)) BD/BDMV/STREAM/00000.m2ts | gzip -9 -n > "$out/bd-head.m2ts.gz"
+
 # The image keeps the streams' sizes, not their pictures: zeros pack to nothing.
 rm -rf BD/BDMV/BACKUP BD/BDMV/AUXDATA BD/BDMV/BDJO BD/BDMV/JAR BD/BDMV/META BD/CERTIFICATE
 ls -l BD/BDMV/STREAM

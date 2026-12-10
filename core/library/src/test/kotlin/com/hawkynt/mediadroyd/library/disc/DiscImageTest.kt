@@ -63,21 +63,26 @@ class DiscImageTest {
         val image = File(folder.root, "meta.iso").apply { writeBytes(UdfImageBuilder.build()) }
         val root = DiscImage.open(LocalFile(image))!!
         assertEquals(
-            listOf("BDMV/", "BDMV/STREAM/", "BDMV/STREAM/00000.m2ts ${UdfImageBuilder.stream.size}", "BDMV/index.bdmv 120"),
+            listOf(
+                "BDMV/", "BDMV/STREAM/", "BDMV/STREAM/00000.m2ts ${UdfImageBuilder.stream.size}",
+                "BDMV/index.bdmv 120",
+            ),
             names(root),
         )
         val bdmv = root.child("BDMV")
         assertArrayEquals(UdfImageBuilder.index, bdmv.child("index.bdmv").open().readBytes())
         val stream = bdmv.child("STREAM").child("00000.m2ts")
         assertArrayEquals(UdfImageBuilder.stream, stream.open().readBytes())
-        assertArrayEquals(UdfImageBuilder.stream.copyOfRange(4000, UdfImageBuilder.stream.size), stream.open(4000).readBytes())
+        val expected = UdfImageBuilder.stream
+        assertArrayEquals(expected.copyOfRange(4000, expected.size), stream.open(4000).readBytes())
     }
 
     @Test
     fun iso9660WithJolietNamesWhereThereIsNoUdf() {
         val root = DiscImage.open(LocalFile(DiscFixtures.image(folder.root, "joliet.iso")))!!
         assertEquals(listOf("Film Folder/", "Film Folder/A long name.txt 12", "data.bin 5000"), names(root))
-        assertEquals("hello joliet", root.child("Film Folder").child("A long name.txt").open().readBytes().decodeToString())
+        val text = root.child("Film Folder").child("A long name.txt").open().readBytes().decodeToString()
+        assertEquals("hello joliet", text)
         assertTrue(root.child("data.bin").open().readBytes().all { it == 'z'.code.toByte() })
     }
 }

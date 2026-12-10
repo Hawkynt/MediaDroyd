@@ -97,8 +97,11 @@ object DiscTitles {
         return file(target) ?: if (local.isAbsolute) files(location) else target
     }
 
-    /** [mayBeDisc], with a network location that is no image counted too: a folder there is only seen by asking. */
-    private fun mayBeDiscLocation(location: String): Boolean =
+    /**
+     * [mayBeDisc], with a network location counted too where its name has no video's extension: a folder there is
+     * only seen by asking its source.
+     */
+    fun mayBeDiscLocation(location: String): Boolean =
         mayBeDisc(location) || (!File(location).isAbsolute && location.substringAfterLast('/').substringAfterLast('.',
             "").let { it.isEmpty() || it.length > 4 || ' ' in it })
 }

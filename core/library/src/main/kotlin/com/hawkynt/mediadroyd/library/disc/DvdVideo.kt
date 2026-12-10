@@ -52,8 +52,11 @@ object DvdVideo {
         return (sector * SECTOR).toInt()
     }
 
-    /** A DVD time (hours, minutes, seconds and frames in BCD, the frame rate in the frame byte's top bits) in ms. */
-    internal fun time(b: ByteArray, at: Int): Long {
+    /**
+     * A DVD time at [at] of [b] — hours, minutes, seconds and frames in BCD, the frame rate in the frame byte's top
+     * bits — in milliseconds, as cells, program chains and navigation packs (their time into the cell) carry it.
+     */
+    fun time(b: ByteArray, at: Int): Long {
         fun bcd(v: Int) = (v shr 4) * 10 + (v and 0x0f)
         val frameByte = u8(b, at + 3)
         val fps = if (frameByte shr 6 == 3) 30_000.0 / 1001 else 25.0
@@ -64,8 +67,13 @@ object DvdVideo {
     /** One cell of a program chain: its time and the sectors of the title VOBs it occupies, the last included. */
     private class Cell(val durationMs: Long, val first: Long, val last: Long)
 
-    private class Pgc(val cells: List<Cell?>, val programs: List<Int>, val audio: List<Int?>, val subpictures: List<Int?>,
-        val palette: List<Int>)
+    private class Pgc(
+        val cells: List<Cell?>,
+        val programs: List<Int>,
+        val audio: List<Int?>,
+        val subpictures: List<Int?>,
+        val palette: List<Int>,
+    )
 
     private class TitleSet(
         private val ifo: ByteArray,
@@ -76,8 +84,9 @@ object DvdVideo {
 
         private val pgcs: List<Pgc?> by lazy {
             val table = sector(ifo, 0xCC) ?: return@lazy emptyList()
-            (0 until u16be(ifo, table)).map { i -> runCatching { pgc(table + u32be(ifo, table + 8 + i * 8 + 4).toInt()) }
-                .getOrNull() }
+            (0 until u16be(ifo, table)).map { i ->
+                runCatching { pgc(table + u32be(ifo, table + 8 + i * 8 + 4).toInt()) }.getOrNull()
+            }
         }
 
         private val video: DiscVideo by lazy {
@@ -260,7 +269,8 @@ object DvdVideo {
                     for (k in 0 until u16be(ifo, map + 2)) {
                         val sector = u32be(ifo, map + 4 + k * 4) and 0x7fffffffL
                         val cell = cells.firstOrNull { sector in it.first } ?: continue
-                        out += DiscSeekPoint(chainStartMs + (k + 1) * unitMs, cell.second + (sector - cell.first.first) * SECTOR)
+                        val position = cell.second + (sector - cell.first.first) * SECTOR
+                        out += DiscSeekPoint(chainStartMs + (k + 1) * unitMs, position)
                     }
                 }
                 chainStartMs += pgc.cells.sumOf { it?.durationMs ?: 0L }

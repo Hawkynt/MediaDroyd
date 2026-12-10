@@ -34,7 +34,8 @@ object BluRay {
             runCatching {
                 title(file.name.substringBefore('.').toIntOrNull() ?: 0, playlist, streams) { name ->
                     clips.getOrPut(name) {
-                        read(folders, "CLIPINF", "$name.clpi", "HDMV")?.let { runCatching { Clip.parse(it) }.getOrNull() }
+                        read(folders, "CLIPINF", "$name.clpi", "HDMV")
+                            ?.let { runCatching { Clip.parse(it) }.getOrNull() }
                     }
                 }
             }.getOrNull()
