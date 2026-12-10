@@ -62,6 +62,8 @@ tasks.test {
     systemProperty("mediadroyd.ffmpegLicence", if (fullFfmpeg) "GPL" else "LGPL")
     // Chromaprint's source tree, its own test data the fingerprint is checked against (FingerprintTest).
     systemProperty("mediadroyd.chromaprint", rootProject.file("native/build/chromaprint").path)
+    // The test discs :core:library's tests unpack (DiscReadTest).
+    systemProperty("discFixtures", rootProject.file("core/library/src/test/resources/disc").path)
     // The native library's tests (NativeNetworksTest, NativeNeuralTest, LibAssTest; LibAssEngineTest with FFmpeg) need
     // it built for this system first — CMake, a C++ compiler, ncnn's release and libass's sources: `-PnativeLibrary`
     // builds it and brings the tests in, `./gradlew test` leaves them out. _desktop.yml runs them on Linux and Windows

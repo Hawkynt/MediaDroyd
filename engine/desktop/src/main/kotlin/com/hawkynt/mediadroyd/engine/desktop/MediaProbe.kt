@@ -1,6 +1,8 @@
 package com.hawkynt.mediadroyd.engine.desktop
 
 import com.hawkynt.mediadroyd.library.FsFile
+import com.hawkynt.mediadroyd.library.disc.DiscTitle
+import com.hawkynt.mediadroyd.library.disc.DiscTitleFile
 import com.hawkynt.mediadroyd.player.ToneMap
 import org.bytedeco.ffmpeg.avformat.AVFormatContext
 import org.bytedeco.ffmpeg.avutil.AVDictionary
@@ -39,18 +41,22 @@ object MediaProbe {
     /** A file's length in milliseconds (0 where it does not say) and its [streams] in the file's order. */
     data class Facts(val durationMs: Long, val streams: List<Stream>)
 
-    /** The facts of the file at [path] — or [from] a network source, [path] its location there; null where unread. */
+    /**
+     * The facts of the file at [path] — or [from] a network source, [path] its location there; null where unread. A
+     * disc's title (DiscTitleFile) is as long as the disc says, its streams named by its tables.
+     */
     fun read(path: String, from: FsFile? = null): Facts? = runCatching {
         FfmpegNatives.load()
         val input = from?.let(::FsInput)
+        val disc = (from as? DiscTitleFile)?.title
         val format = if (input == null) AVFormatContext(null) else avformat.avformat_alloc_context().pb(input.context)
         try {
             if (avformat.avformat_open_input(format, path, null, null as AVDictionary?) < 0) return@runCatching null
             try {
                 if (avformat.avformat_find_stream_info(format, null as PointerPointer<*>?) < 0) return@runCatching null
                 Facts(
-                    durationMs = if (format.duration() > 0) format.duration() / 1000 else 0,
-                    streams = (0 until format.nb_streams()).mapNotNull { streamOf(format, it) },
+                    durationMs = disc?.durationMs ?: if (format.duration() > 0) format.duration() / 1000 else 0,
+                    streams = (0 until format.nb_streams()).mapNotNull { streamOf(format, it, disc) },
                 )
             } finally {
                 avformat.avformat_close_input(format)
@@ -60,7 +66,7 @@ object MediaProbe {
         }
     }.getOrNull()
 
-    private fun streamOf(format: AVFormatContext, index: Int): Stream? {
+    private fun streamOf(format: AVFormatContext, index: Int, disc: DiscTitle? = null): Stream? {
         val stream = format.streams(index)
         val parameters = stream.codecpar()
         val kind = when (parameters.codec_type()) {
@@ -88,7 +94,7 @@ object MediaProbe {
                 else -> null
             },
             channels = if (kind == Kind.AUDIO) parameters.ch_layout().nb_channels() else 0,
-            language = tag("language")?.takeIf { it != "und" },
+            language = tag("language")?.takeIf { it != "und" } ?: disc?.languageOf(stream.id()),
             title = tag("title"),
         )
     }

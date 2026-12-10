@@ -178,4 +178,12 @@ class DiscTitlesTest {
         assertNull(DiscTitles.mainTitle(LocalFile(iso)))
         assertNull(DiscImage.open(LocalFile(iso)))
     }
+
+    @Test
+    fun streamsAreNamedByTheIdsFfmpegGivesThem() {
+        val dvd = DiscTitles.mainTitle(LocalFile(DiscFixtures.dvdFolder(folder.root)))!!
+        assertEquals(listOf("en", "de", "fr", null), listOf(0x80, 0x1C0, 0x20, 0x1E0).map(dvd::languageOf))
+        val bluray = DiscTitles.mainTitle(LocalFile(DiscFixtures.blurayFolder(folder.root)))!!
+        assertEquals(listOf("eng", "deu", "fra", null), listOf(0x1100, 0x1101, 0x1200, 0x1011).map(bluray::languageOf))
+    }
 }

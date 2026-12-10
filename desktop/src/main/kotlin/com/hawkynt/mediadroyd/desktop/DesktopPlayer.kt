@@ -156,7 +156,7 @@ fun DesktopPlayer(
         }
     }
     val engine = remember {
-        DesktopPlaybackEngine(tuning, files = places::remoteFile).apply {
+        DesktopPlaybackEngine(tuning, files = places::playable).apply {
             // MEDIADROYD_MUTE=1: checks and documentation runs play silently.
             if (System.getenv("MEDIADROYD_MUTE") == "1") volume = 0f
             speed = store.speed
@@ -723,24 +723,24 @@ fun DesktopPlayer(
     val platform = object : PlayerPlatform {
         // Intros and credits found by their sound: FFmpeg's decoding and Chromaprint's fingerprint (SoundPrints).
         override fun soundPrint(location: String, closing: Boolean) =
-            com.hawkynt.mediadroyd.engine.desktop.SoundPrints.of(location, places.remoteFile(location), closing)
+            com.hawkynt.mediadroyd.engine.desktop.SoundPrints.of(location, places.playable(location), closing)
 
         // And by their pictures where the sound does not tell: FFmpeg's pictures, shrunk to gray (PicturePrints).
         override fun pictures(location: String, closing: Boolean) =
             com.hawkynt.mediadroyd.engine.desktop.PicturePrints.of(
-                location, places.remoteFile(location), closing,
+                location, places.playable(location), closing,
                 keepText = neural.loaded && neural.ready(com.hawkynt.mediadroyd.player.NeuralModels.PPOCR),
             )
 
         // And the second around an edge of the credits frame by frame, to the frame (#557).
         override fun picturesBetween(location: String, fromMs: Long, toMs: Long, stepMs: Long) =
             com.hawkynt.mediadroyd.engine.desktop.PicturePrints.between(
-                location, places.remoteFile(location), fromMs, toMs, stepMs,
+                location, places.playable(location), fromMs, toMs, stepMs,
             )
 
         // And by their text where the pictures show no black and text frames: PP-OCRv5 on ncnn (CreditReads).
         override fun readText(location: String, at: (durationMs: Long) -> List<Long>) =
-            com.hawkynt.mediadroyd.engine.desktop.CreditReads.read(location, places.remoteFile(location), neural, at)
+            com.hawkynt.mediadroyd.engine.desktop.CreditReads.read(location, places.playable(location), neural, at)
 
         override fun recognise(gray: ByteArray) =
             com.hawkynt.mediadroyd.engine.desktop.CreditReads.recognise(neural, gray)
@@ -749,7 +749,7 @@ fun DesktopPlayer(
         override fun log(message: String) = System.err.println("MediaDroyd.Measure: $message")
 
         override fun openSound(location: String, fromMs: Long, near: Boolean) =
-            com.hawkynt.mediadroyd.engine.desktop.SpeechReads.open(location, places.remoteFile(location), fromMs, near)
+            com.hawkynt.mediadroyd.engine.desktop.SpeechReads.open(location, places.playable(location), fromMs, near)
 
         override fun modelFolder(download: com.hawkynt.mediadroyd.player.NeuralModels.Download) =
             neural.folder(download)

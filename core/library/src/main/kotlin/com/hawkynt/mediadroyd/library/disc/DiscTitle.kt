@@ -75,4 +75,14 @@ data class DiscTitle(
     /** The seek point to start reading at for [timeMs]: the last at or before it. */
     fun seekPoint(timeMs: Long): DiscSeekPoint =
         seekPoints.lastOrNull { it.timeMs <= timeMs } ?: seekPoints.firstOrNull() ?: DiscSeekPoint(0, 0)
+
+    /**
+     * The language of the sound or subtitle stream FFmpeg's demuxer numbers [streamId] in the title's stream: on a
+     * Blu-ray its PID, on a DVD its start code — the substream for private stream 1 (`0x80` AC-3, `0x20` a
+     * subpicture), `0x1C0` and up for MPEG audio, which the IFO numbers from `0xC0`.
+     */
+    fun languageOf(streamId: Int): String? {
+        val id = if (kind == DiscKind.DVD && streamId in 0x1C0..0x1DF) streamId and 0xff else streamId
+        return (audio + subtitles).firstOrNull { it.id == id }?.language
+    }
 }
