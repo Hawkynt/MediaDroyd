@@ -44,6 +44,8 @@ class DesktopSettingsPlatform(
     override val offered: Set<PlatformSetting> =
         if (displays.unavailable == null) OFFERED + PlatformSetting.MATCH_REFRESH_RATE else OFFERED
 
+    override val preparations get() = DesktopPreparing.of(folder)
+
     // Asked once: whether nvidia-smi names a card does not change while the app runs.
     private val nvidia by lazy { VoiceCloneRuntime.nvidiaCard() }
 
