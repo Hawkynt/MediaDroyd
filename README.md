@@ -386,9 +386,12 @@ and denoised. How the networks are checked on a desktop:
   gets the player’s picture adjustments, sizing and zoom, black-bar detection, filters and drawn subtitles. The phone
   keeps the controls and can run in the background. The active Cast display has its own screen setup in Settings.
   The Chromecast Ultra receives up to 1080p at 60 fps. Older and unrecognized models use a lower encoder setting.
-  The phone buffers about ten seconds of video when casting starts and after a pause or seek. Picture changes
-  have the delay of the live stream. Intros and credits skipped, and a repeated part begun again, go on in the same
-  stream: the TV shows everything up to the skip and jumps there as it reaches it, with no cut and no new buffering.
+  The phone buffers about ten seconds of video once, when casting starts; the TV then plays one stream until the
+  cast ends and never buffers again. Everything reaches the TV with the stream's delay, about ten seconds: a pause
+  is a still picture in the stream (the Chromecast's live player cannot be paused and resumed in place), play goes
+  on from it. A seek, an intro or credits skipped, a repeated part begun again and the next episode go on in the same
+  stream: the TV shows everything up to the jump and makes it as it gets there, so a credits skip leaves out the
+  credits and nothing before them.
 - **Play original file on …** in the Cast menu serves supported files by byte range for Google’s Default Media
   Receiver to decode. This uses the Chromecast’s own picture and timing and sends compatible subtitles as WebVTT.
   Both Cast modes speak CastV2 (TLS and protobuf with JSON payloads) and discover devices as `_googlecast._tcp`

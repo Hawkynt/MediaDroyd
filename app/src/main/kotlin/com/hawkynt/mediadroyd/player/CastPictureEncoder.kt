@@ -54,9 +54,9 @@ internal class CastPictureEncoder private constructor(
     private var videoClockOffset: Long? = null
     private var firstVideoUs = -1L
     private var audioFrames = 0L
-    @Volatile private var cutAtUs = 0L
     @Volatile private var keyFrameWanted = false
-    private var appliedCutUs = 0L
+    private var lastKeyUs = 0L
+    private var keyAskedUs = 0L
     @Volatile private var closed = false
 
     val display: Display get() = virtual.display
@@ -72,12 +72,7 @@ internal class CastPictureEncoder private constructor(
         }
     }
 
-    /** Starts a new stream at the next key frame after a seek or a pause. */
-    fun cut(atUs: Long) {
-        cutAtUs = atUs
-    }
-
-    /** Begins a new segment at the next picture, in the same stream: where the film jumps on its own. */
+    /** Begins a new segment at the next picture: where the film jumps, pauses or plays on. */
     fun keyFrame() {
         keyFrameWanted = true
     }
@@ -99,16 +94,12 @@ internal class CastPictureEncoder private constructor(
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
             while (!closed) {
-                val cut = cutAtUs
-                if (cut != appliedCutUs) {
-                    appliedCutUs = cut
-                    video.clear()
-                    audio.clear()
-                    firstVideoUs = -1L
-                    audioFrames = 0L
-                    requestSyncFrame()
-                } else if (keyFrameWanted) {
+                val now = System.nanoTime() / 1000L
+                // The encoder counts its key-frame interval in frames; a still picture, its frames coming slower,
+                // would stretch a segment past the playlist's target. So a key frame is asked for each second.
+                if (keyFrameWanted || (now - lastKeyUs >= KEY_EVERY_US && now - keyAskedUs >= KEY_EVERY_US)) {
                     keyFrameWanted = false
+                    keyAskedUs = now
                     requestSyncFrame()
                 }
                 drain(videoCodec, 7_000L, ::videoFormat, ::videoSample)
@@ -145,7 +136,7 @@ internal class CastPictureEncoder private constructor(
                 .also { videoClockOffset = it }
         }
         val time = sample.timeUs + offset
-        if (time < appliedCutUs) return
+        if (sample.key) lastKeyUs = System.nanoTime() / 1000L
         if (firstVideoUs < 0) {
             if (!sample.key) return
             firstVideoUs = time
@@ -220,6 +211,7 @@ internal class CastPictureEncoder private constructor(
         const val DISPLAY_PREFIX = "MediaDroyd Cast: "
         private const val AUDIO_HZ = 48_000
         private const val AAC_FRAMES = 1024
+        private const val KEY_EVERY_US = 1_000_000L
         private const val DISPLAY_FLAGS =
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
 

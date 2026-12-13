@@ -858,7 +858,7 @@ fun PhonePlayer(
     DisposableEffect(presentationTarget?.displayId, presentationsLost) {
         val display = presentationTarget
         if (display != null) {
-            presentation = VideoPresentation(context, display, engine).also {
+            presentation = VideoPresentation(context, display, engine, steady = renderedDisplay != null).also {
                 val shownAt = android.os.SystemClock.uptimeMillis()
                 // One taken down at once again is not a passing dropout: the film comes back here for good.
                 it.onLost = {

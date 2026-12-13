@@ -62,6 +62,7 @@ class VideoPresentation(
     context: Context,
     display: Display,
     private val engine: AndroidPlaybackEngine,
+    private val steady: Boolean = false,
 ) : Presentation(context, display) {
 
     lateinit var playerView: PlayerPanel
@@ -79,10 +80,35 @@ class VideoPresentation(
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         playerView = PlayerPanel.inflate(context, controls = false).apply { show(engine) }
-        setContentView(playerView.root)
+        if (steady) {
+            // An encoder fed by this display gets a picture only when something on it changes; a paused film changes
+            // nothing. One corner pixel, black or all but black in turn, keeps the pictures coming.
+            val tick = android.view.View(context).apply { setBackgroundColor(Color.BLACK) }
+            setContentView(android.widget.FrameLayout(context).apply {
+                addView(playerView.root)
+                addView(tick, android.widget.FrameLayout.LayoutParams(1, 1))
+            })
+            var lit = false
+            val step = object : Runnable {
+                override fun run() {
+                    if (released) return
+                    lit = !lit
+                    tick.setBackgroundColor(if (lit) NEAR_BLACK else Color.BLACK)
+                    tick.postDelayed(this, TICK_MS)
+                }
+            }
+            tick.post(step)
+        } else {
+            setContentView(playerView.root)
+        }
         // What the picture leaves free is black, whatever colour the window's theme would give it.
         playerView.root.setBackgroundColor(Color.BLACK)
         window?.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+    }
+
+    private companion object {
+        const val TICK_MS = 50L
+        const val NEAR_BLACK = 0xFF010101.toInt()
     }
 
     /** Hands the picture back: the player stops drawing here before the window goes. */
