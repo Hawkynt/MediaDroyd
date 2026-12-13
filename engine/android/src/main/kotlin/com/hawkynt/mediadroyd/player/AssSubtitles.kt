@@ -47,7 +47,8 @@ class AssSubtitles(
      * font and the file's fonts as they are read.
      */
     private fun start(header: ByteArray?, script: String?) {
-        stop()
+        closeTrack()
+        if (!available) return
         val made = AssTrack()
         if (!made.open) return
         defaultFont?.let { made.defaultFont(path = it) }
@@ -75,7 +76,8 @@ class AssSubtitles(
         }
     }
 
-    private fun stop() {
+    /** The track closed. Not `stop`: inside [AssRenderer] that name is Media3's own, which fails unless started. */
+    private fun closeTrack() {
         track?.close()
         track = null
         scripts = null
@@ -122,7 +124,7 @@ class AssSubtitles(
             ended = false
         }
 
-        override fun onDisabled() = stop()
+        override fun onDisabled() = closeTrack()
 
         override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
             while (!ended) {
