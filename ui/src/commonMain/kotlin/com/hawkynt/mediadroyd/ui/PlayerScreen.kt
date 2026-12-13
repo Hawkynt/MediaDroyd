@@ -69,6 +69,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
+ * Where the skip searches run: one at a time. A search reads minutes of a film and cannot be stopped midway, so a queue
+ * skipped through quickly (random movies, Next pressed again and again) would otherwise run one per title at once and
+ * fill the memory; queued here, a search whose title was skipped is dropped before it starts.
+ */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val skipSearches = Dispatchers.Default.limitedParallelism(1)
+
+/**
  * What the player screen needs of its platform: the picture stage it draws the video on (the phone's player panel with
  * its own controls, the desktop's frame loop with the stage's own window), the window around it (full screen, the
  * screen kept on, insets, picture in picture) and the media session, which each app keeps beside the screen; the rows
@@ -386,7 +394,7 @@ fun PlayerScreen(state: PlayerScreenState, platform: PlayerPlatform, modifier: M
             val step = stepsNow().firstOrNull { it !in taken } ?: break
             taken += step
             val began = System.nanoTime()
-            val found = withContext(Dispatchers.Default) { runCatching { finder.find(step) }.getOrNull() }
+            val found = withContext(skipSearches) { runCatching { finder.find(step) }.getOrNull() }
             // Which episode and what was found, by place in the queue rather than by name (#548).
             val which = if (step.a == session.current.videoPath) {
                 "this episode"
