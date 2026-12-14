@@ -86,4 +86,12 @@ class CastServerTest {
         server.forget(a)
         assertEquals(404, get(a).responseCode)
     }
+
+    @Test
+    fun `a file offered beside another shares its unguessable place`() {
+        val playlist = server.serve("live.m3u8") { source("#EXTM3U\n".toByteArray(), "application/vnd.apple.mpegurl") }
+        val segment = server.serveBeside(playlist, "0.m4s") { source(video, "video/mp4") }
+        assertEquals(playlist.substringBeforeLast('/') + "/0.m4s", segment)
+        assertArrayEquals(video, get(segment).inputStream.readBytes())
+    }
 }

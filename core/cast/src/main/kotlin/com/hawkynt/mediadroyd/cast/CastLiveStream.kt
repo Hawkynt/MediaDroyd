@@ -3,24 +3,25 @@ package com.hawkynt.mediadroyd.cast
 import java.io.ByteArrayInputStream
 import java.util.ArrayDeque
 
-/** Serves the rolling HLS playlist and fragmented MP4 of an encoded Cast stream (RFC 8216). */
+/**
+ * Serves an encoded Cast stream as a growing HLS event playlist and fragmented MP4 (RFC 8216 §6.2.1). An event
+ * playlist, not a rolling live one: the Chromecast's player then pauses and plays on in place, where on a live
+ * playlist it jumps back near the newest segment when played again, or fetches nothing more once the playlist stood
+ * still while paused. Every segment stays listed — an event playlist only grows — by a short name beside the
+ * playlist; only the newest [kept] are still served, the receiver playing a few seconds behind them.
+ */
 class CastLiveStream(
     private val server: CastServer,
-    private val playlistSize: Int = 6,
+    private val kept: Int = 32,
     private val targetSeconds: Long = 3,
 ) : AutoCloseable {
 
-    private class Segment(val number: Long, val durationUs: Long, val url: String)
-
     init {
-        require(playlistSize >= 3 && targetSeconds in 1..60)
+        require(kept >= 3 && targetSeconds in 1..60)
     }
 
-    private val segments = ArrayDeque<Segment>()
-    private val retired = ArrayDeque<Pair<String, Long>>()
-    private var windowUs = 0L
-    private var longestWindowUs = 0L
-    private var publishedUs = 0L
+    private val playlist = StringBuilder()
+    private val served = ArrayDeque<String>()
     private var next = 0L
     private var closed = false
 
@@ -37,24 +38,13 @@ class CastLiveStream(
         require(durationUs in 1 until (targetSeconds * 1_000_000 + 500_000))
         if (initializationUrl == null) {
             val header = source(initialization, "video/mp4")
-            initializationUrl = server.serve("init.mp4") { header }
+            initializationUrl = server.serveBeside(url, "init.mp4") { header }
         }
-        val number = next++
+        val name = "${next++}.m4s"
         val asset = source(bytes, "video/mp4")
-        segments += Segment(number, durationUs, server.serve("$number.m4s") { asset })
-        publishedUs += durationUs
-        windowUs += durationUs
-        val minimumWindowUs = 3 * targetSeconds * 1_000_000
-        while (segments.size > playlistSize && windowUs - segments.first.durationUs >= minimumWindowUs) {
-            val removed = segments.removeFirst()
-            windowUs -= removed.durationUs
-            retired.addLast(removed.url to publishedUs + longestWindowUs + removed.durationUs)
-        }
-        longestWindowUs = maxOf(longestWindowUs, windowUs)
-        // A receiver can still finish fetching any published version of the playlist.
-        while (retired.peekFirst()?.second?.let { it <= publishedUs } == true) {
-            server.forget(retired.removeFirst().first)
-        }
+        served += server.serveBeside(url, name) { asset }
+        playlist.append("#EXTINF:").append(durationUs / 1_000_000.0).append(",\n").append(name).append('\n')
+        while (served.size > kept) server.forget(served.removeFirst())
     }
 
     @Synchronized
@@ -64,13 +54,11 @@ class CastLiveStream(
             appendLine("#EXTM3U")
             appendLine("#EXT-X-VERSION:7")
             appendLine("#EXT-X-TARGETDURATION:$targetSeconds")
-            appendLine("#EXT-X-MEDIA-SEQUENCE:${segments.peekFirst()?.number ?: next}")
+            appendLine("#EXT-X-PLAYLIST-TYPE:EVENT")
+            appendLine("#EXT-X-MEDIA-SEQUENCE:0")
             appendLine("#EXT-X-INDEPENDENT-SEGMENTS")
-            initializationUrl?.let { appendLine("#EXT-X-MAP:URI=\"$it\"") }
-            for (segment in segments) {
-                appendLine("#EXTINF:${segment.durationUs / 1_000_000.0},")
-                appendLine(segment.url)
-            }
+            if (initializationUrl != null) appendLine("#EXT-X-MAP:URI=\"init.mp4\"")
+            append(playlist)
         }.toByteArray()
         return source(bytes, "application/vnd.apple.mpegurl")
     }
@@ -80,10 +68,8 @@ class CastLiveStream(
         closed = true
         server.forget(url)
         initializationUrl?.let(server::forget)
-        segments.forEach { server.forget(it.url) }
-        segments.clear()
-        retired.forEach { server.forget(it.first) }
-        retired.clear()
+        served.forEach(server::forget)
+        served.clear()
     }
 
     private fun source(bytes: ByteArray, type: String) = CastServer.Source(bytes.size.toLong(), type) {

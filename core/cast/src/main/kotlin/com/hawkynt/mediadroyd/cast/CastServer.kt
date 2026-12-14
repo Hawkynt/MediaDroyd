@@ -51,6 +51,14 @@ class CastServer(private val host: InetAddress, port: Int = 0) : AutoCloseable {
         return URI("http", null, host.hostAddress.substringBefore('%'), port, path, null, null).toASCIIString()
     }
 
+    /** Offers [source] as [name] in the same place as [sibling], so a playlist can name it relatively. */
+    fun serveBeside(sibling: String, name: String, source: () -> Source?): String {
+        require(name.isNotEmpty() && '/' !in name && '?' !in name && '#' !in name)
+        val path = URI.create(sibling).path.substringBeforeLast('/') + "/" + name
+        served[path] = source
+        return URI("http", null, host.hostAddress.substringBefore('%'), port, path, null, null).toASCIIString()
+    }
+
     /** No longer offers what is at [url]. */
     fun forget(url: String) {
         served.remove(URI.create(url).path)
