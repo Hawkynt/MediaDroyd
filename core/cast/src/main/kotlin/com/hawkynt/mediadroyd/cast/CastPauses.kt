@@ -3,9 +3,9 @@ package com.hawkynt.mediadroyd.cast
 import java.util.ArrayDeque
 
 /**
- * The stretches, on the encoder's clock, in which the player stood paused. The encoder runs on through a pause, the
- * still picture becoming part of the stream; these tell which part of it shows the film running and which the film
- * standing, so the TV's playhead maps back to the film's time.
+ * The stretches, on the encoder's clock, in which the player stood paused. The encoder runs on through a pause; what
+ * it made meanwhile is left out of the stream, so the stream itself has no pause in it and the TV, paused at once,
+ * plays on from the very picture it stopped at.
  */
 class CastPauses {
     private class Pause(val fromUs: Long, var untilUs: Long = Long.MAX_VALUE)

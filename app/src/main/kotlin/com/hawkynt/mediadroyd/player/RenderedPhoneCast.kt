@@ -43,6 +43,7 @@ internal class RenderedPhoneCast(
     private val pauses = CastPauses()
 
     @Volatile private var closed = false
+    @Volatile private var playing = player.exo.playWhenReady
     @Volatile private var name = player.openedPath?.let(title)
     private var opened = player.openedPath
 
@@ -53,14 +54,19 @@ internal class RenderedPhoneCast(
 
     val display: Display get() = encoder.display
 
-    // One stream for the whole cast: the TV never loads again, never buffers again and is never paused. A pause is
-    // a still picture in the stream, shown with the stream's delay. The receiver's live player cannot be paused
-    // instead: it expects the stream to grow while paused and, after a pause in which it did not, fetches nothing more.
+    // One stream for the whole cast: the TV never loads again nor buffers again. A pause pauses the TV at once, at
+    // the picture it shows, seconds behind the phone; what the encoder makes while paused is left out, so on play the
+    // TV goes on from its buffer and the phone from where it stood, which is exactly where the stream ends.
     private val controls = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             val now = System.nanoTime() / 1000L
+            playing = playWhenReady
             if (playWhenReady) pauses.resume(now) else pauses.pause(now)
             encoder.keyFrame()
+            worker.execute {
+                val link = session ?: return@execute
+                if (owns(link.status.contentId)) runCatching { if (playWhenReady) link.play() else link.pause() }
+            }
         }
     }
 
@@ -81,7 +87,7 @@ internal class RenderedPhoneCast(
     }
 
     init {
-        if (!player.exo.playWhenReady) pauses.pause(System.nanoTime() / 1000L)
+        if (!playing) pauses.pause(System.nanoTime() / 1000L)
         player.castMuted = true
         player.castAudio = encoder::audio
         player.exo.addListener(controls)
@@ -106,10 +112,10 @@ internal class RenderedPhoneCast(
     }
 
     private fun openOutput(serving: CastServer) {
-        val next = Output(CastLiveStream(serving, playlistSize = 16, targetSeconds = 2))
+        val next = Output(CastLiveStream(serving, targetSeconds = 2))
         output = next
         worker.schedule({
-            if (!closed && next.loads == 0) fail("cast:encode")
+            if (!closed && playing && next.loads == 0) fail("cast:encode")
         }, 20, TimeUnit.SECONDS)
     }
 
@@ -140,10 +146,10 @@ internal class RenderedPhoneCast(
         val attempt = ++active.loads
         val startMs = (active.bufferedUs - START_BUFFER_US).coerceAtLeast(0) / 1000
         runCatching {
-            link.load(CastMedia(active.stream.url, HLS, title = name, live = true), startMs, 1f, null)
+            link.load(CastMedia(active.stream.url, HLS, title = name, live = true), startMs, 1f, null, playing)
         }.onFailure { fail("cast:load") }
         worker.schedule({
-            if (!closed && !active.started && active.loads == attempt && link.status.let {
+            if (!closed && playing && !active.started && active.loads == attempt && link.status.let {
                     it.contentId != active.stream.url ||
                         (it.state != CastSession.State.PLAYING && it.state != CastSession.State.PAUSED)
                 }
@@ -154,15 +160,14 @@ internal class RenderedPhoneCast(
     }
 
     private fun segment(segment: CastPictureEncoder.Segment) {
-        if (closed) return
+        // Begun while paused, it holds only the still picture: left out, the stream has no pause in it.
+        if (closed || !pauses.playingAt(segment.startUs)) return
         main.post {
             if (closed) return@post
-            // A segment begun while paused holds the still picture: its film time does not run.
             val speed = player.speed
             val playedMs = pauses.playedUs(segment.startUs, System.nanoTime() / 1000L) / 1000L
             val movieMs = player.positionMs - (playedMs * speed).toLong()
-            val rate = if (pauses.playingAt(segment.startUs)) speed else 0f
-            worker.execute { publish(segment, movieMs, rate) }
+            worker.execute { publish(segment, movieMs, speed) }
         }
     }
 
