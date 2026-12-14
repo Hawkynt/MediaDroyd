@@ -386,12 +386,15 @@ and denoised. How the networks are checked on a desktop:
   gets the player’s picture adjustments, sizing and zoom, black-bar detection, filters and drawn subtitles. The phone
   keeps the controls and can run in the background. The active Cast display has its own screen setup in Settings.
   The Chromecast Ultra receives up to 1080p at 60 fps. Older and unrecognized models use a lower encoder setting.
-  The phone buffers about ten seconds of video once, when casting starts; the TV then plays one stream until the
-  cast ends and never buffers again. Pause stops the TV at once and play goes on from that very picture, the phone
-  carrying on where it stood ahead; the stream is an HLS event playlist, which the Chromecast pauses and plays on in
-  place (a rolling live one it does not). A seek, an intro or credits skipped, a repeated part begun again and the
-  next episode go on in the same stream: the TV shows everything up to the jump and makes it as it gets there, with
-  the stream's delay of about ten seconds, so a credits skip leaves out the credits and nothing before them.
+  The TV starts some seconds after casting starts and then plays one stream until the cast ends, never loading or
+  buffering again. Pause stops the TV at once and play goes on from that very picture, the phone carrying on where it
+  stood ahead; the stream is an HLS event playlist, which the Chromecast pauses and plays on in place (a rolling live
+  one it does not). A seek, an intro or credits skipped, a repeated part begun again and the next episode go on in the
+  same stream: the TV shows everything up to the jump and makes it as it gets there, so a credits skip leaves out the
+  credits and nothing before them. The Chromecast starts only with several seconds of the stream at hand and so
+  plays that far behind the phone; while more than five and a half seconds behind it plays 10 % faster (its pitch
+  kept) until it is about three seconds behind — within the first minute of a cast, and again whenever it falls
+  behind. The Chromecast may end the faster play a little earlier itself, close to the least delay it plays with.
 - **Play original file on …** in the Cast menu serves supported files by byte range for Google’s Default Media
   Receiver to decode. This uses the Chromecast’s own picture and timing and sends compatible subtitles as WebVTT.
   Both Cast modes speak CastV2 (TLS and protobuf with JSON payloads) and discover devices as `_googlecast._tcp`
