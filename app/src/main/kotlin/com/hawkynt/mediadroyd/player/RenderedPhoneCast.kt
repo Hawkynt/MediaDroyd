@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Display
 import androidx.media3.common.Player
+import com.hawkynt.mediadroyd.cast.CastCatchUp
 import com.hawkynt.mediadroyd.cast.CastLink
 import com.hawkynt.mediadroyd.cast.CastLivePosition
 import com.hawkynt.mediadroyd.cast.CastLiveStream
@@ -41,6 +42,7 @@ internal class RenderedPhoneCast(
     private var server: CastServer? = null
     @Volatile private var output: Output? = null
     private val pauses = CastPauses()
+    private val catchingUp = CastCatchUp()
 
     @Volatile private var closed = false
     @Volatile private var playing = player.exo.playWhenReady
@@ -106,13 +108,14 @@ internal class RenderedPhoneCast(
                 }
                 worker.scheduleWithFixedDelay({
                     if (!closed) runCatching { link.refreshStatus() }
+                    if (!closed) runCatching { catchUp(link) }
                 }, 1, 1, TimeUnit.SECONDS)
             }.onFailure { fail("cast:unreachable") }
         }
     }
 
     private fun openOutput(serving: CastServer) {
-        val next = Output(CastLiveStream(serving, targetSeconds = 2))
+        val next = Output(CastLiveStream(serving, targetSeconds = 1))
         output = next
         worker.schedule({
             if (!closed && playing && next.loads == 0) fail("cast:encode")
@@ -190,6 +193,13 @@ internal class RenderedPhoneCast(
         }
     }
 
+    private fun catchUp(link: CastSession) {
+        val active = output ?: return
+        val status = link.status
+        if (status.contentId != active.stream.url || status.state != CastSession.State.PLAYING) return
+        catchingUp.rate(active.bufferedUs / 1000 - link.positionMs, status.rate)?.let(link::speed)
+    }
+
     private fun fail(code: String) = main.post { if (!closed) onFailure(code) }
 
     /** The movie time at the receiver's playhead, if this output has reached it. */
@@ -230,7 +240,8 @@ internal class RenderedPhoneCast(
     }
 
     private companion object {
-        const val START_BUFFER_US = 10_000_000L
+        // The receiver starts once it holds several seconds itself; a longer head start only adds to the delay.
+        const val START_BUFFER_US = 3_000_000L
         const val HLS = "application/vnd.apple.mpegurl"
     }
 }
