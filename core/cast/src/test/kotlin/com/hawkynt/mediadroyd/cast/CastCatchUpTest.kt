@@ -65,4 +65,31 @@ class CastCatchUpTest {
         repeat(10) { catchUp.stalled() }
         assertEquals(20_000L, catchUp.cushionMs)
     }
+
+    @Test
+    fun `a cushion remembered from earlier casts is where the next one starts, within its bounds`() {
+        assertEquals(14_000L, CastCatchUp(rememberedMs = 14_000).cushionMs)
+        assertEquals(6_000L, CastCatchUp(rememberedMs = 1_000).cushionMs)
+        assertEquals(20_000L, CastCatchUp(rememberedMs = 60_000).cushionMs)
+    }
+
+    @Test
+    fun `an hour played without a stall takes a second off the cushion, never below the first`() {
+        val catchUp = CastCatchUp(rememberedMs = 7_000)
+        catchUp.played(3_599_000)
+        assertEquals(7_000L, catchUp.cushionMs)
+        catchUp.played(1_000)
+        assertEquals(6_000L, catchUp.cushionMs)
+        catchUp.played(3_600_000)
+        assertEquals(6_000L, catchUp.cushionMs)
+    }
+
+    @Test
+    fun `a stall starts the stall-free hour over`() {
+        val catchUp = CastCatchUp()
+        catchUp.played(3_000_000)
+        catchUp.stalled()
+        catchUp.played(3_000_000)
+        assertEquals(10_000L, catchUp.cushionMs)
+    }
 }

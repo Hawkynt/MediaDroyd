@@ -395,8 +395,10 @@ and denoised. How the networks are checked on a desktop:
   plays that far behind the phone. It is kept six seconds behind, the cushion that carries it over the home
   network's hiccups: further behind by two and a half seconds or more, it plays 10 % faster (its pitch kept) until
   it is back at six — never closer. Should it still run out of stream while playing, it is kept four seconds further
-  behind for the rest of the cast, up to twenty, so one stall is not hurried straight into the next. The Chromecast
-  may end the faster play a little earlier itself.
+  behind, up to twenty, so one stall is not hurried straight into the next. That cushion belongs to the Chromecast
+  and its network, not to the film: it is remembered for the next episode, the next film and the next cast, and each
+  hour played without a stall takes a second off it again, down to six. The Chromecast may end the faster play a
+  little earlier itself.
 - **Play original file on …** in the Cast menu serves supported files by byte range for Google’s Default Media
   Receiver to decode. This uses the Chromecast’s own picture and timing and sends compatible subtitles as WebVTT.
   Both Cast modes speak CastV2 (TLS and protobuf with JSON payloads) and discover devices as `_googlecast._tcp`

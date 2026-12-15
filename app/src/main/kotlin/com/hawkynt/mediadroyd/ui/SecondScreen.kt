@@ -41,18 +41,15 @@ fun rememberExternalDisplay(casting: Boolean = false): Display? {
 }
 
 private fun DisplayManager.presentationDisplay(casting: Boolean): Display? =
-    getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-        .firstOrNull { it.name.startsWith(com.hawkynt.mediadroyd.player.CastPictureEncoder.DISPLAY_PREFIX) == casting }
+    getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).let { displays ->
+        com.hawkynt.mediadroyd.cast.CastScreens.pick(displays.map { it.name }, casting)?.let(displays::get)
+    }
 
 /** Google Home's 1080p Cast presentation is exposed as 60 Hz while its encoder samples at 30000/1001 fps. */
 internal val Display.castStreamLimitHz: Float?
-    get() = mode.let {
-        if (name == "Cast Receiver" && it.physicalWidth == 1920 && it.physicalHeight == 1080 && it.refreshRate == 60f) {
-            30_000f / 1001
-        } else {
-            null
-        }
-    }
+    get() = com.hawkynt.mediadroyd.cast.CastScreens.mirrorStreamLimitHz(
+        name, mode.physicalWidth, mode.physicalHeight, mode.refreshRate,
+    )
 
 /**
  * The video alone, full screen on [display]; the phone keeps the controls. Uses the same player
