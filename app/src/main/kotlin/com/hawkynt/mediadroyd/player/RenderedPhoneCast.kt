@@ -33,6 +33,7 @@ internal class RenderedPhoneCast(
         var loads = 0
         var failedSession: Long? = null
         var started = false
+        var lastState: CastSession.State? = null
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -115,7 +116,7 @@ internal class RenderedPhoneCast(
     }
 
     private fun openOutput(serving: CastServer) {
-        val next = Output(CastLiveStream(serving, targetSeconds = 1))
+        val next = Output(CastLiveStream(serving, targetSeconds = 2))
         output = next
         worker.schedule({
             if (!closed && playing && next.loads == 0) fail("cast:encode")
@@ -132,6 +133,12 @@ internal class RenderedPhoneCast(
         }
         if (status.contentId != active.stream.url) return
         if (status.state == CastSession.State.PLAYING && status.rate > 0) active.started = true
+        // Out of stream while it played (not on play after a pause): kept further behind from now on.
+        if (status.state == CastSession.State.BUFFERING && active.lastState == CastSession.State.PLAYING && playing) {
+            catchingUp.stalled()
+            android.util.Log.i("MediaDroydCast", "The TV ran out of stream; now kept ${catchingUp.cushionMs} ms behind")
+        }
+        active.lastState = status.state
         if (status.idleReason != CastSession.LOAD_FAILED && status.idleReason != "ERROR") return
         val failed = status.mediaSessionId
         if (failed != null && active.failedSession == failed) return

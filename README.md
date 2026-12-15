@@ -392,9 +392,11 @@ and denoised. How the networks are checked on a desktop:
   one it does not). A seek, an intro or credits skipped, a repeated part begun again and the next episode go on in the
   same stream: the TV shows everything up to the jump and makes it as it gets there, so a credits skip leaves out the
   credits and nothing before them. The Chromecast starts only with several seconds of the stream at hand and so
-  plays that far behind the phone; while more than five and a half seconds behind it plays 10 % faster (its pitch
-  kept) until it is about three seconds behind — within the first minute of a cast, and again whenever it falls
-  behind. The Chromecast may end the faster play a little earlier itself, close to the least delay it plays with.
+  plays that far behind the phone. It is kept six seconds behind, the cushion that carries it over the home
+  network's hiccups: further behind by two and a half seconds or more, it plays 10 % faster (its pitch kept) until
+  it is back at six — never closer. Should it still run out of stream while playing, it is kept four seconds further
+  behind for the rest of the cast, up to twenty, so one stall is not hurried straight into the next. The Chromecast
+  may end the faster play a little earlier itself.
 - **Play original file on …** in the Cast menu serves supported files by byte range for Google’s Default Media
   Receiver to decode. This uses the Chromecast’s own picture and timing and sends compatible subtitles as WebVTT.
   Both Cast modes speak CastV2 (TLS and protobuf with JSON payloads) and discover devices as `_googlecast._tcp`
