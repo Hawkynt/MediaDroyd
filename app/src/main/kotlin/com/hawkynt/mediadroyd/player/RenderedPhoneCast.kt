@@ -33,6 +33,7 @@ internal class RenderedPhoneCast(
         var loads = 0
         var failedSession: Long? = null
         var started = false
+        var lastState: CastSession.State? = null
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -42,7 +43,10 @@ internal class RenderedPhoneCast(
     private var server: CastServer? = null
     @Volatile private var output: Output? = null
     private val pauses = CastPauses()
-    private val catchingUp = CastCatchUp()
+    // The cushion is the Chromecast's network's, not the film's: remembered across episodes, films and casts.
+    private val remembered = context.getSharedPreferences("cast", Context.MODE_PRIVATE)
+    private val cushionKey = "cushion:${target.id}"
+    private val catchingUp = CastCatchUp(remembered.getLong(cushionKey, 0L))
 
     @Volatile private var closed = false
     @Volatile private var playing = player.exo.playWhenReady
@@ -109,13 +113,13 @@ internal class RenderedPhoneCast(
                 worker.scheduleWithFixedDelay({
                     if (!closed) runCatching { link.refreshStatus() }
                     if (!closed) runCatching { catchUp(link) }
-                }, 1, 1, TimeUnit.SECONDS)
+                }, REFRESH_MS, REFRESH_MS, TimeUnit.MILLISECONDS)
             }.onFailure { fail("cast:unreachable") }
         }
     }
 
     private fun openOutput(serving: CastServer) {
-        val next = Output(CastLiveStream(serving, targetSeconds = 1))
+        val next = Output(CastLiveStream(serving, targetSeconds = 2))
         output = next
         worker.schedule({
             if (!closed && playing && next.loads == 0) fail("cast:encode")
@@ -132,6 +136,13 @@ internal class RenderedPhoneCast(
         }
         if (status.contentId != active.stream.url) return
         if (status.state == CastSession.State.PLAYING && status.rate > 0) active.started = true
+        // Out of stream while it played (not on play after a pause): kept further behind from now on.
+        if (status.state == CastSession.State.BUFFERING && active.lastState == CastSession.State.PLAYING && playing) {
+            catchingUp.stalled()
+            remembered.edit().putLong(cushionKey, catchingUp.cushionMs).apply()
+            android.util.Log.i("MediaDroydCast", "The TV ran out of stream; now kept ${catchingUp.cushionMs} ms behind")
+        }
+        active.lastState = status.state
         if (status.idleReason != CastSession.LOAD_FAILED && status.idleReason != "ERROR") return
         val failed = status.mediaSessionId
         if (failed != null && active.failedSession == failed) return
@@ -197,6 +208,9 @@ internal class RenderedPhoneCast(
         val active = output ?: return
         val status = link.status
         if (status.contentId != active.stream.url || status.state != CastSession.State.PLAYING) return
+        val before = catchingUp.cushionMs
+        catchingUp.played(REFRESH_MS)
+        if (catchingUp.cushionMs != before) remembered.edit().putLong(cushionKey, catchingUp.cushionMs).apply()
         catchingUp.rate(active.bufferedUs / 1000 - link.positionMs, status.rate)?.let(link::speed)
     }
 
@@ -243,5 +257,6 @@ internal class RenderedPhoneCast(
         // The receiver starts once it holds several seconds itself; a longer head start only adds to the delay.
         const val START_BUFFER_US = 3_000_000L
         const val HLS = "application/vnd.apple.mpegurl"
+        const val REFRESH_MS = 1_000L
     }
 }

@@ -208,7 +208,6 @@ internal class CastPictureEncoder private constructor(
     }
 
     companion object {
-        const val DISPLAY_PREFIX = "MediaDroyd Cast: "
         private const val AUDIO_HZ = 48_000
         private const val AAC_FRAMES = 1024
         private const val KEY_EVERY_US = 1_000_000L
@@ -225,7 +224,7 @@ internal class CastPictureEncoder private constructor(
             var input: Surface? = null
             try {
                 val profile = target.pictureProfile
-                val name = DISPLAY_PREFIX + target.name
+                val name = com.hawkynt.mediadroyd.cast.CastScreens.renderedName(target.name)
                 val cbr = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
                 val control = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).encoderCapabilities
                 val format = MediaFormat.createVideoFormat(

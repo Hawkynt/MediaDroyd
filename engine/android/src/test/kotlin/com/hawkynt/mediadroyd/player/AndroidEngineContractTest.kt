@@ -16,6 +16,7 @@ import com.hawkynt.mediadroyd.engine.PlaybackTuning
 import com.hawkynt.mediadroyd.engine.VideoOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -63,6 +64,24 @@ class AndroidEngineContractTest : PlaybackEngineContract() {
     override fun pass(engine: PlaybackEngine, ms: Long) {
         shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
         Thread.sleep(1)
+    }
+
+    @Test
+    fun `a cast leaves the phone's own sound as it was, unmuted at the volume set meanwhile, nothing copied`() {
+        val phone = newEngine() as AndroidPlaybackEngine
+        try {
+            assertNull(phone.castAudio)
+            phone.volume = 0.6f
+            assertEquals(0.6f, phone.exo.volume)
+            phone.castMuted = true
+            assertEquals(0f, phone.exo.volume)
+            phone.volume = 0.4f
+            assertEquals(0f, phone.exo.volume)
+            phone.castMuted = false
+            assertEquals(0.4f, phone.exo.volume)
+        } finally {
+            phone.close()
+        }
     }
 
     @Test
