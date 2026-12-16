@@ -90,13 +90,13 @@ fun BatchScreen(batching: DesktopBatching, onBack: () -> Unit) {
             "Remove logos",
             settings.removeLogos,
             !running,
-            "Station logos found in the film by themselves and painted over",
+            "Station logos found in the film by themselves, moving ones too, and taken out",
         ) { batching.settings = settings.copy(removeLogos = it) }
         Toggle(
             "Unblend",
             settings.unblend,
             !running,
-            "Frames with two drawings mixed into a ghost replaced by a clean one",
+            "Ghosted frames replaced by a clean one, the film back at its own rate",
         ) { batching.settings = settings.copy(unblend = it) }
         Choice("Deinterlace") {
             Chip("Off", settings.deinterlace == PictureAdjustment.Deinterlace.OFF, !running) {
