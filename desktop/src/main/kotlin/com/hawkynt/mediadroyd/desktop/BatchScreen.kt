@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -75,6 +76,7 @@ fun BatchScreen(batching: DesktopBatching, onBack: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .dragAndDropTarget(shouldStartDragAndDrop = { true }, target = target)
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -84,6 +86,18 @@ fun BatchScreen(batching: DesktopBatching, onBack: () -> Unit) {
             Text("Batch convert", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
 
+        Toggle(
+            "Remove logos",
+            settings.removeLogos,
+            !running,
+            "Station logos found in the film by themselves and painted over",
+        ) { batching.settings = settings.copy(removeLogos = it) }
+        Toggle(
+            "Unblend",
+            settings.unblend,
+            !running,
+            "Frames with two drawings mixed into a ghost replaced by a clean one",
+        ) { batching.settings = settings.copy(unblend = it) }
         Choice("Deinterlace") {
             Chip("Off", settings.deinterlace == PictureAdjustment.Deinterlace.OFF, !running) {
                 batching.settings = settings.copy(deinterlace = PictureAdjustment.Deinterlace.OFF)
@@ -97,19 +111,12 @@ fun BatchScreen(batching: DesktopBatching, onBack: () -> Unit) {
                 Chip(d.label, settings.denoise == d, !running) { batching.settings = settings.copy(denoise = d) }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Auto-correct", Modifier.width(LABEL_WIDTH), fontSize = 16.sp)
-            Switch(
-                checked = settings.autoCorrect,
-                enabled = !running,
-                onCheckedChange = { batching.settings = settings.copy(autoCorrect = it) },
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                "Levels and colour set right from the film itself",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Toggle(
+            "Auto-correct",
+            settings.autoCorrect,
+            !running,
+            "Levels and colour set right from the film itself",
+        ) { batching.settings = settings.copy(autoCorrect = it) }
         Choice("Smooth motion") {
             Chip("Off", settings.interpolation == PictureAdjustment.Interpolation.OFF, !running) {
                 batching.settings = settings.copy(interpolation = PictureAdjustment.Interpolation.OFF)
@@ -164,7 +171,7 @@ fun BatchScreen(batching: DesktopBatching, onBack: () -> Unit) {
         }
 
         Box(
-            Modifier.fillMaxWidth().weight(1f).heightIn(min = 160.dp)
+            Modifier.fillMaxWidth().heightIn(min = 200.dp)
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
                 .padding(12.dp),
         ) {
@@ -176,8 +183,8 @@ fun BatchScreen(batching: DesktopBatching, onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(queue.items, key = { it.id }) { item -> QueueRow(item) { batching.remove(item.id) } }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    queue.items.forEach { item -> key(item.id) { QueueRow(item) { batching.remove(item.id) } } }
                 }
             }
         }
@@ -203,6 +210,16 @@ private fun QueueRow(item: BatchQueue.Item, onRemove: () -> Unit) {
         if (item.state !is BatchQueue.State.Running) {
             IconButton(onClick = onRemove) { Icon(Icons.Filled.Close, contentDescription = "Take off the list") }
         }
+    }
+}
+
+@Composable
+private fun Toggle(label: String, checked: Boolean, enabled: Boolean, hint: String, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(LABEL_WIDTH), fontSize = 16.sp)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onChange)
+        Spacer(Modifier.width(12.dp))
+        Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -4,13 +4,16 @@ import com.hawkynt.mediadroyd.library.MediaFiles
 import java.io.File
 
 /**
- * What a batch of the desktop's batch converter does to each of its files, any mix of: [deinterlace] (one the
+ * What a batch of the desktop's batch converter does to each of its files, any mix of: [removeLogos] (LogoFinder:
+ * found from the film, filled in), [unblend] (Unblend: mixed frames replaced by a clean neighbour), [deinterlace] (one the
  * preparation bakes in, by its CPU reference, or Film: pulldown undone by the platform, BatchFilm), [denoise] (the stage's edge-preserving filter), [autoCorrect] (levels
  * and colour measured from the film, AutoColour), [interpolation] (an in-between network, doubling the frame rate) and
- * [upscaler] (a neural upscaler). They run in that order: deinterlaced first ([before]), cleaned and corrected on the
+ * [upscaler] (a neural upscaler). They run in that order: logos removed and mixed frames replaced first, deinterlaced ([before]), cleaned and corrected on the
  * picture stage ([stage]), then the in-betweens made and every picture enlarged ([networks]).
  */
 data class BatchSettings(
+    val removeLogos: Boolean = false,
+    val unblend: Boolean = false,
     val deinterlace: PictureAdjustment.Deinterlace = PictureAdjustment.Deinterlace.OFF,
     val denoise: Denoise = Denoise.OFF,
     val autoCorrect: Boolean = false,
@@ -27,7 +30,8 @@ data class BatchSettings(
 
     /** Nothing chosen: such a batch does not start. */
     val isEmpty: Boolean
-        get() = deinterlace == PictureAdjustment.Deinterlace.OFF && denoise == Denoise.OFF && !autoCorrect &&
+        get() = !removeLogos && !unblend &&
+            deinterlace == PictureAdjustment.Deinterlace.OFF && denoise == Denoise.OFF && !autoCorrect &&
             interpolation == PictureAdjustment.Interpolation.OFF && upscaler == null
 
     /** Pulldown undone first (BatchFilm), rather than deinterlaced. */
@@ -59,6 +63,8 @@ data class BatchSettings(
     /** As the list says it: "BWDIF, Denoise strong, Auto-correct, RIFE, RealSR". */
     val label: String
         get() = listOfNotNull(
+            "Remove logos".takeIf { removeLogos },
+            "Unblend".takeIf { unblend },
             deinterlace.takeIf { it != PictureAdjustment.Deinterlace.OFF }?.label,
             denoise.takeIf { it != Denoise.OFF }?.let { "Denoise ${it.label.lowercase()}" },
             "Auto-correct".takeIf { autoCorrect },
@@ -300,6 +306,8 @@ class BatchRunner(private val media: BatchMedia) {
         val correction = if (settings.autoCorrect) AutoColour.measure(samples(location, durationUs)) else {
             AutoColour.Correction.None
         }
+        val logo = if (settings.removeLogos) LogoFinder.find(samples(location, durationUs, LOGO_SAMPLES)) else null
+        val unblend = if (settings.unblend) Unblend() else null
         val picture = settings.stage(correction)
         val stage = picture?.let { media.stage(it) ?: throw PrepareFailed("The picture stage cannot run here.") }
         val film = if (settings.film) media.film() ?: throw PrepareFailed("Film cannot run here.") else null
@@ -330,20 +338,25 @@ class BatchRunner(private val media: BatchMedia) {
             val last: (PrepareFrame) -> Unit = second?.let { it::push } ?: ::write
             val staged: (PrepareFrame) -> Unit = if (stage == null) last else { f -> last(stage.process(f)) }
             val chain = settings.before?.let { PrepareChain(it, NO_STEPS, staged) }
-            media.frames(location, 0) { frame ->
-                if (stopAsked) throw Stopped()
-                meter.read(frame)
+            val restored: (PrepareFrame) -> Unit = { frame ->
                 when {
                     film != null -> film.add(frame).forEach(staged)
                     chain != null -> chain.push(frame)
                     else -> staged(frame)
                 }
+            }
+            media.frames(location, 0) { frame ->
+                if (stopAsked) throw Stopped()
+                meter.read(frame)
+                val clean = logo?.fill(frame) ?: frame
+                if (unblend == null) restored(clean) else unblend.add(clean).forEach(restored)
                 if (meter.due()) {
                     meter.reported()
                     progress(meter.now().let { it.copy(fraction = it.fraction.coerceAtMost(0.99f)) })
                 }
                 true
             }
+            unblend?.finish()?.forEach(restored)
             chain?.finish()
             film?.finish()?.forEach(staged)
             second?.finish()
@@ -363,15 +376,15 @@ class BatchRunner(private val media: BatchMedia) {
         return meter
     }
 
-    /** [SAMPLES] frames spread over the film, for auto-correct to measure. */
-    private fun samples(location: String, durationUs: Long): List<PrepareFrame> {
+    /** [count] frames spread over the film, for auto-correct to measure and logos to be found in. */
+    private fun samples(location: String, durationUs: Long, count: Int = SAMPLES): List<PrepareFrame> {
         val frames = mutableListOf<PrepareFrame>()
         if (durationUs <= 0) {
-            media.frames(location, 0) { frames += it; frames.size < SAMPLES }
+            media.frames(location, 0) { frames += it; frames.size < count }
             return frames
         }
-        for (i in 0 until SAMPLES) {
-            val at = durationUs * (2 * i + 1) / (2 * SAMPLES)
+        for (i in 0 until count) {
+            val at = durationUs * (2 * i + 1) / (2 * count)
             media.frames(location, at) { frames += it; false }
         }
         return frames
@@ -380,6 +393,9 @@ class BatchRunner(private val media: BatchMedia) {
     companion object {
         /** The frames auto-correct measures. */
         const val SAMPLES = 12
+
+        /** The frames a logo is looked for in. */
+        const val LOGO_SAMPLES = 60
 
         private const val DEFAULT_RATE = 25f
 
