@@ -197,6 +197,25 @@ class LogoFinderTest {
     }
 
     @Test
+    fun `a logo a little stronger than measured leaves no ghost, the picture round it carries over`() {
+        val map = LogoFinder.find(List(300) { plated(it) })!!
+        val clean = plated(301, logo = false)
+        // Ten per cent stronger than learned: subtracting alone leaves the plate's shape a dozen steps off, a step
+        // all along its edge; blended into the picture round it, the step is gone and the level close.
+        val filled = map.fill(plated(301, alpha = 0.55f))
+        assertTrue("off ${plateError(filled, clean)}", plateError(filled, clean) <= 8.0)
+        var step = 0.0
+        var n = 0
+        for (x in 12..42) for ((inside, outside) in listOf(8 to 7, 32 to 33)) for (k in 0 until 3) {
+            fun d(f: PrepareFrame) = (f.rgba[(inside * w + x) * 4 + k].toInt() and 255) -
+                (f.rgba[(outside * w + x) * 4 + k].toInt() and 255)
+            step += abs(d(filled) - d(clean))
+            n++
+        }
+        assertTrue("step ${step / n}", step / n <= 3.0)
+    }
+
+    @Test
     fun `a small mark out on its own is no logo, even where it never moves`() {
         val frames = List(60) { i ->
             val f = scene(i)

@@ -596,54 +596,57 @@ details, Files, Settings and the player — are shared (`:ui`, Compose Multiplat
   beside, so how much comes through each pixel in each colour is the ratio of the two, less the compression's noise,
   and what is left of the mean is the logo's own colour; each frame then has the logo subtracted, the picture's detail
   and edges back — in full where half or more comes through, only the brightness where a quarter or more, painted from
-  the picture around and evened out where less and along the logo's own hard edges, where the compression rings; a
-  film without one is left as it is), unblend (a frame that is two neighbouring drawings mixed — what a careless
-  conversion between NTSC and PAL leaves, ghosts in every movement — replaced by the clean neighbour it is nearest to;
-  a mix lasting more than two frames is a dissolve and stays — then the film brought back to the rate it was drawn at:
-  at 25 fps one frame in 25, at 29.97 or 30 one in five, the one most like the frame before it, dropped and the rest
-  timed evenly at 24 or 23.976, the length and the sound kept; not with Film, which does its own), deinterlace (Film,
-  the player's own pulldown undoing — telecined 30 fps back to its 24 film pictures a second, PAL's 2:2 woven whole —,
-  or any the preparation bakes in: YADIF, BWDIF, Greedy, TomsMoComp, MC Smooth, Adaptive by their CPU references, Bob
-  and Blend by their lines), denoise (the stage's edge-preserving filter, light, medium or strong), auto-correct
-  (levels and colour measured from twelve frames spread over the film: the darkest and lightest half percent stretched
-  towards the whole range by up to 1.6 times, the room left shared out as the picture had it, a middle darker than 30
-  % or lighter than 60 % brought to it by gamma within 1.25 either way, and a colour cast set right by the grey world
-  of its mid-tones through temperature and tint — half of what it finds, at most 1500 K and a third of the tint, since
-  cartoons and night scenes are coloured on purpose — `AutoColour` in `:core:player`), smooth motion (an in-between
-  network: RIFE, IFRNet, DAIN, XVFI, CAIN, FLAVR, doubling the frame rate) and upscale (a neural upscaler: waifu2x,
-  Real-CUGAN, RealSR, Real-ESRGAN, any of their models; a network the app does not carry is fetched before the batch
-  starts; each network opened on the graphics card and on the processor and the first frame run on both, the faster
-  kept — an integrated graphics chip can be the slower). In that order: the logos removed and the mixed frames
-  replaced on the original, then deinterlaced, cleaned and corrected on the picture stage, then the in-betweens made
-  and every picture enlarged — the preparation's own chain (Prepared ahead), its encoder (FFmpeg: x264 or OpenH264,
-  SVT-AV1 beyond 4096 × 2304, a tenth of a bit per pixel shown) and the original's sound and subtitles copied in.
-  While a batch runs, a progress window of its own shows the file under way and its place in the batch, how far it is,
-  its speed in frames a second over the last five seconds, the time taken and the time left (the time so far stretched
-  over the film still to come), and the newest picture read beside the newest converted, twice a second; closed, it
-  leaves the batch running, and the converter's Show progress opens it again. The list shows each file's progress, the
-  file made, or why it failed; a file can be taken off the list before it runs, and a running batch stopped, which
-  throws away only the file it was on. A batch with nothing chosen does not start. The list and the choices last while
-  the app runs; `MEDIADROYD_SHOW=convert` starts the app on the converter with the files on its command line listed. -
-  On X11 (XWayland under Wayland) the window offers and answers EWMH's `_NET_WM_PING`, which Java's AWT does not, so a
-  window manager that asks whether a used window is still there — TileWin, on wlroots — never greys it out as not
-  responding; AWT's X11 toolkit is reached for it by reflection, `java.desktop` opened to the app (`X11Ping`). - The
-  picture is decoded on the graphics chip through FFmpeg's hardware decoding — D3D11VA, else DXVA2, on Windows; NVDEC,
-  else VA-API, on Linux — and copied back for the stage. Whatever the chip cannot decode (a codec or profile it lacks,
-  a driver that opens and then decodes nothing) FFmpeg decodes in software, the next device tried first; a chip that
-  fails midway hands over to software where it stopped. The panel's Video decoding puts software first, as the phone's
-  setting does, for a video the chip plays with errors, and says which decoder plays the picture. - The neural
-  networks run on the same native tree as on the phone (`libmediadroyd.so` / `mediadroyd.dll`): ncnn on Vulkan where
-  the machine has a Vulkan device, else on the CPU. Their files live in the app-data folder's `models/`, a folder per
-  network beside `state.json`: RIFE, IFRNet, waifu2x, Real-CUGAN and Real-ESRGAN come inside the app and are unpacked
-  there on first use, every file checked against its SHA-256 (and put back if it no longer matches); DAIN, XVFI,
-  FLAVR, CAIN and RealSR are fetched there when picked, checked the same way. A self-test runs each unit in a Java
-  process of its own, so a network or a graphics driver that takes the process down takes only the test — the same
-  checks as on the phone (`NeuralChecks`), within the same limits. Real-ESRGAN runs on ncnn there too, without TFLite:
-  the compact video model (`realesr-animevideov3-x4`, 1.2 MB, carried) and the general model (`realesrgan-x4plus`,
-  RRDBNet, 33 MB, fetched when picked from the port's release zip — the file taken out and checked against its
-  digest), both as [Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) ships them, picked
-  under Real-ESRGAN's chip and tried like the rest; the general model agrees with Real-ESRGAN's PyTorch model within
-  0.16 per value on average ([tools/realesrgan](tools/realesrgan/README.md)). Colour for black-and-white pictures by
+  the picture around and evened out where less and along the logo's own hard edges, where the compression rings —, and
+  then blended into the picture round it: the detail taken out kept, but every step along the logo's own edges dropped
+  and the whole solved against the picture round it (Poisson image editing), so a logo measured a little off leaves no
+  ghost of its shape; a film without one is left as it is), unblend (a frame that is two neighbouring drawings mixed —
+  what a careless conversion between NTSC and PAL leaves, ghosts in every movement — replaced by the clean neighbour
+  it is nearest to; a mix lasting more than two frames is a dissolve and stays — then the film brought back to the
+  rate it was drawn at: at 25 fps one frame in 25, at 29.97 or 30 one in five, the one most like the frame before it,
+  dropped and the rest timed evenly at 24 or 23.976, the length and the sound kept; not with Film, which does its
+  own), deinterlace (Film, the player's own pulldown undoing — telecined 30 fps back to its 24 film pictures a second,
+  PAL's 2:2 woven whole —, or any the preparation bakes in: YADIF, BWDIF, Greedy, TomsMoComp, MC Smooth, Adaptive by
+  their CPU references, Bob and Blend by their lines), denoise (the stage's edge-preserving filter, light, medium or
+  strong), auto-correct (levels and colour measured from twelve frames spread over the film: the darkest and lightest
+  half percent stretched towards the whole range by up to 1.6 times, the room left shared out as the picture had it, a
+  middle darker than 30 % or lighter than 60 % brought to it by gamma within 1.25 either way, and a colour cast set
+  right by the grey world of its mid-tones through temperature and tint — half of what it finds, at most 1500 K and a
+  third of the tint, since cartoons and night scenes are coloured on purpose — `AutoColour` in `:core:player`), smooth
+  motion (an in-between network: RIFE, IFRNet, DAIN, XVFI, CAIN, FLAVR, doubling the frame rate) and upscale (a neural
+  upscaler: waifu2x, Real-CUGAN, RealSR, Real-ESRGAN, any of their models; a network the app does not carry is fetched
+  before the batch starts; each network opened on the graphics card and on the processor and the first frame run on
+  both, the faster kept — an integrated graphics chip can be the slower). In that order: the logos removed and the
+  mixed frames replaced on the original, then deinterlaced, cleaned and corrected on the picture stage, then the
+  in-betweens made and every picture enlarged — the preparation's own chain (Prepared ahead), its encoder (FFmpeg:
+  x264 or OpenH264, SVT-AV1 beyond 4096 × 2304, a tenth of a bit per pixel shown) and the original's sound and
+  subtitles copied in. While a batch runs, a progress window of its own shows the file under way and its place in the
+  batch, how far it is, its speed in frames a second over the last five seconds, the time taken and the time left (the
+  time so far stretched over the film still to come), and the newest picture read beside the newest converted, twice a
+  second; closed, it leaves the batch running, and the converter's Show progress opens it again. The list shows each
+  file's progress, the file made, or why it failed; a file can be taken off the list before it runs, and a running
+  batch stopped, which throws away only the file it was on. A batch with nothing chosen does not start. The list and
+  the choices last while the app runs; `MEDIADROYD_SHOW=convert` starts the app on the converter with the files on its
+  command line listed. - On X11 (XWayland under Wayland) the window offers and answers EWMH's `_NET_WM_PING`, which
+  Java's AWT does not, so a window manager that asks whether a used window is still there — TileWin, on wlroots —
+  never greys it out as not responding; AWT's X11 toolkit is reached for it by reflection, `java.desktop` opened to
+  the app (`X11Ping`). - The picture is decoded on the graphics chip through FFmpeg's hardware decoding — D3D11VA,
+  else DXVA2, on Windows; NVDEC, else VA-API, on Linux — and copied back for the stage. Whatever the chip cannot
+  decode (a codec or profile it lacks, a driver that opens and then decodes nothing) FFmpeg decodes in software, the
+  next device tried first; a chip that fails midway hands over to software where it stopped. The panel's Video
+  decoding puts software first, as the phone's setting does, for a video the chip plays with errors, and says which
+  decoder plays the picture. - The neural networks run on the same native tree as on the phone (`libmediadroyd.so` /
+  `mediadroyd.dll`): ncnn on Vulkan where the machine has a Vulkan device, else on the CPU. Their files live in the
+  app-data folder's `models/`, a folder per network beside `state.json`: RIFE, IFRNet, waifu2x, Real-CUGAN and
+  Real-ESRGAN come inside the app and are unpacked there on first use, every file checked against its SHA-256 (and put
+  back if it no longer matches); DAIN, XVFI, FLAVR, CAIN and RealSR are fetched there when picked, checked the same
+  way. A self-test runs each unit in a Java process of its own, so a network or a graphics driver that takes the
+  process down takes only the test — the same checks as on the phone (`NeuralChecks`), within the same limits.
+  Real-ESRGAN runs on ncnn there too, without TFLite: the compact video model (`realesr-animevideov3-x4`, 1.2 MB,
+  carried) and the general model (`realesrgan-x4plus`, RRDBNet, 33 MB, fetched when picked from the port's release zip
+  — the file taken out and checked against its digest), both as
+  [Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) ships them, picked under Real-ESRGAN's
+  chip and tried like the rest; the general model agrees with Real-ESRGAN's PyTorch model within 0.16 per value on
+  average ([tools/realesrgan](tools/realesrgan/README.md)). Colour for black-and-white pictures by
   [DDColor](https://github.com/piddnad/DDColor) (Apache-2.0, its paper-tiny model written out for ncnn, 116 MB,
   fetched when picked and tested like the other networks): the network sees the picture's lightness at 256 × 256 on a
   thread of its own whenever it is free, its colour is smoothed over time, dropped at a cut, and laid under every
