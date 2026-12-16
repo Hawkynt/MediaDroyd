@@ -1,5 +1,6 @@
 package com.hawkynt.mediadroyd.player
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -221,12 +222,31 @@ class LogoFinderTest {
         val full = LogoFinder.find(List(300) { plated(it) })!!.fill(frame)
         fun off(a: PrepareFrame): Int {
             var worst = 0
-            for (i in a.rgba.indices) worst = maxOf(worst, abs((a.rgba[i].toInt() and 255) - (full.rgba[i].toInt() and 255)))
+            for (i in a.rgba.indices) {
+                worst = maxOf(worst, abs((a.rgba[i].toInt() and 255) - (full.rgba[i].toInt() and 255)))
+            }
             return worst
         }
         val fresh = LogoFinder.find(List(300) { plated(it) })!!.fill(frame, quick = true)
         val settled = LogoFinder.find(List(300) { plated(it) })!!.also { it.fill(frame) }.fill(frame, quick = true)
         assertTrue("fresh ${off(fresh)}, settled ${off(settled)}", off(settled) <= 3 && off(fresh) > off(settled))
+    }
+
+    @Test
+    fun `shared out over threads, the logo is taken out to the very same pixels as by one`() {
+        val frames = List(300) { plated(it) }
+        val alone = LogoFinder.find(frames)!!
+        val shared = LogoFinder.find(frames)!!
+        val split = Spread { count, work ->
+            // In uneven pieces, the last first: any order, any cut.
+            val cuts = listOf(0, count / 7, count / 3, count / 2 + 1, count).distinct()
+            for (i in cuts.size - 2 downTo 0) work(cuts[i], cuts[i + 1])
+        }
+        for (seed in 400 until 403) {
+            val a = alone.fill(plated(seed, alpha = 0.55f), quick = seed > 400)
+            val b = shared.fill(plated(seed, alpha = 0.55f), quick = seed > 400, spread = split)
+            assertArrayEquals(a.rgba, b.rgba)
+        }
     }
 
     @Test

@@ -16,14 +16,17 @@ import java.util.concurrent.Executor
  * played, as they are shown: every [sampleEvery]th teaches it, learned anew every [refreshEvery] of them, on [learnOn]
  * — a thread of its own keeps it off the one the pictures are drawn on —, the map learned anew taking the old one's
  * place when it is done. Until the first is, the logo's box is painted over from round it. A logo found where the
- * part before had its own goes on from what that one learned, so it is taken out better the longer the film plays. A picture of a part not looked at yet, of a part without a logo, or of another size than the part was
- * looked at for passes as it is.
+ * part before had its own goes on from what that one learned, so it is taken out better the longer the film plays.
+ * Each picture's work is shared out by [spread]: on a computer over a few cores (on a phone that costs more than it
+ * saves: handing work out and back, round after round, and a slow core holding up the others). A picture of a part not looked at yet, of a part
+ * without a logo, or of another size than the part was looked at for passes as it is.
  */
 class LiveLogos(
     private val partUs: Long = PART_US,
     private val sampleEvery: Int = SAMPLE_EVERY,
     private val refreshEvery: Int = REFRESH_EVERY,
     private val learnOn: Executor = Executor { it.run() },
+    private val spread: Spread = Spread.ALONE,
 ) {
     private class Part(
         val width: Int,
@@ -186,7 +189,7 @@ class LiveLogos(
                 if (relearn) part.map = settled(learner.snapshot(), region)
             }
         }
-        return map.fill(region, quick = true)
+        return map.fill(region, quick = true, spread = spread)
     }
 
     /** [frame] with its part's logo taken out, where its part has one; else [frame] itself. */

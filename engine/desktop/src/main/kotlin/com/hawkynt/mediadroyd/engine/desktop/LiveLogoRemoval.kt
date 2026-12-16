@@ -3,6 +3,7 @@ package com.hawkynt.mediadroyd.engine.desktop
 import com.hawkynt.mediadroyd.player.LiveLogos
 import com.hawkynt.mediadroyd.player.PictureCrop
 import com.hawkynt.mediadroyd.player.PrepareFrame
+import com.hawkynt.mediadroyd.player.Spread
 
 /**
  * A film's station logo found by itself and taken out as it plays (LogoMask's Auto): [filter] goes into the engine's
@@ -20,7 +21,7 @@ class LiveLogoRemoval(
             priority = Thread.MIN_PRIORITY
         }
     },
-    private val logos: LiveLogos = LiveLogos(learnOn = learning),
+    private val logos: LiveLogos = LiveLogos(learnOn = learning, spread = Spread.across(THREADS)),
 ) : AutoCloseable {
     @Volatile private var open = true
 
@@ -142,6 +143,9 @@ class LiveLogoRemoval(
     }
 
     private companion object {
+        /** How many threads a picture's logo is taken out on: what a computer's cores halve an HD logo's time with. */
+        const val THREADS = 4
+
         const val IDLE_MS = 1000L
     }
 }
