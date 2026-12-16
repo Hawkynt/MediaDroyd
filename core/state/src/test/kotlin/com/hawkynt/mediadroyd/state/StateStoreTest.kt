@@ -153,6 +153,21 @@ class StateStoreTest {
     }
 
     @Test
+    fun `station logos removed by themselves for the household, every show gets Auto unless set to Off or a corner`() {
+        val store = StateStore(Memory())
+        store.data.settings.logoAuto = true
+        assertEquals(LogoMask.Mode.AUTO, store.logoFor("C:/Shows/News/Monday.mkv")?.mode)
+        assertEquals(LogoMask.Mode.AUTO, store.pictureFor("C:/Shows/News/Monday.mkv").logo?.mode)
+        store.saveLogo("C:/Shows/News/Monday.mkv", null)
+        assertNull("Off for the show holds", store.logoFor("C:/Shows/News/Tuesday.mkv"))
+        assertEquals(LogoMask.Mode.AUTO, store.logoFor("C:/Shows/Films/Night.mkv")?.mode)
+        store.saveLogo("C:/Shows/News/Monday.mkv", LogoMask.AUTO)
+        assertTrue("Auto, as the household has it, is not kept for the show", store.data.logos.isEmpty())
+        store.data.settings.logoAuto = false
+        assertNull(store.logoFor("C:/Shows/News/Monday.mkv"))
+    }
+
+    @Test
     fun `a station logo is the show's, whichever slash the path uses`() {
         val store = StateStore(Memory())
         val logo = LogoMask(LogoMask.Corner.TOP_RIGHT, 0.2f, LogoMask.Mode.DIM)

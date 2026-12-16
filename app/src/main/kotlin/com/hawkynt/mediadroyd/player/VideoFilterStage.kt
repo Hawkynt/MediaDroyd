@@ -2037,6 +2037,8 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         }
         // Colour for a black-and-white picture after deblocking, as on the desktop, so the filters after it see it.
         if (picture.colorize != PictureAdjustment.Colorize.OFF) source = coloured(picture, source, width, height)
+        // A station logo found by itself and taken out (LogoMask's Auto) after deblocking, as the rectangle below.
+        if (picture.logo?.mode == LogoMask.Mode.AUTO) source = withoutLogo(source, width, height)
         // A station logo hidden after deblocking, so the filters after it see the picture without it.
         picture.logo?.takeIf { it.mode.hidesRectangle }?.let { logo ->
             val rect = logo.rectangle(width, height)
@@ -2059,6 +2061,83 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         }
         return source
     }
+
+    /**
+     * The station logo found by itself (LogoMask's Auto, [liveLogos]): only its corner of [from] read back, the logo
+     * taken out of it on the CPU (LiveLogos), and [from] copied with that corner written over; [from] itself until the
+     * video's part is looked at. A half-float picture is read and written as floats, the values the removal leaves alone
+     * as they were.
+     */
+    private fun withoutLogo(from: Frame, width: Int, height: Int): Frame {
+        val live = liveLogos ?: return from
+        // One eye of a 3D frame: the frames looked at hold both, so nothing to match them with.
+        if (filters.stereo != PictureAdjustment.Stereo.OFF) return from
+        val whole = wholeEye()
+        live.sized(
+            whole.width, whole.height, activeCrop() ?: PictureCrop(0, 0, whole.width, whole.height), width, height,
+        )
+        val timeUs = live.positionUs()
+        val r = live.logos.regionAt(timeUs, width, height) ?: return from
+        val n = r.width * r.height
+        val glY = height - r.top - r.height
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, from.framebuffer)
+        GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 1)
+        val cut = ByteArray(n * 4)
+        var floats: FloatArray? = null
+        if (from.half) {
+            val read = ByteBuffer.allocateDirect(n * 16).order(ByteOrder.nativeOrder())
+            GLES20.glReadPixels(r.left, glY, r.width, r.height, GLES20.GL_RGBA, GLES20.GL_FLOAT, read)
+            val values = FloatArray(n * 4).also { read.asFloatBuffer().get(it) }
+            floats = values
+            for (y in 0 until r.height) for (x in 0 until r.width * 4) {
+                val v = values[(r.height - 1 - y) * r.width * 4 + x]
+                cut[y * r.width * 4 + x] = (v * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
+            }
+        } else {
+            val read = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.nativeOrder())
+            GLES20.glReadPixels(r.left, glY, r.width, r.height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, read)
+            for (y in 0 until r.height) {
+                read.position((r.height - 1 - y) * r.width * 4)
+                read.get(cut, y * r.width * 4, r.width * 4)
+            }
+        }
+        val done = live.logos.processRegion(PrepareFrame(timeUs, r.width, r.height, cut))
+        if (done.rgba === cut) return from
+        val into = frames[LOGO_MASKED].ensure(width, height, from.half)
+        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, from.framebuffer)
+        GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, into.framebuffer)
+        GLES30.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GLES30.GL_COLOR_BUFFER_BIT, GLES30.GL_NEAREST)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, into.texture)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        if (floats != null) {
+            val write = ByteBuffer.allocateDirect(n * 16).order(ByteOrder.nativeOrder())
+            val out = write.asFloatBuffer()
+            for (y in 0 until r.height) for (x in 0 until r.width * 4) {
+                val at = (r.height - 1 - y) * r.width * 4 + x
+                val i = y * r.width * 4 + x
+                out.put(at, if (done.rgba[i] == cut[i]) floats[at] else (done.rgba[i].toInt() and 255) / 255f)
+            }
+            GLES20.glTexSubImage2D(
+                GLES20.GL_TEXTURE_2D, 0, r.left, glY, r.width, r.height, GLES20.GL_RGBA, GLES20.GL_FLOAT, write,
+            )
+        } else {
+            val write = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.nativeOrder())
+            for (y in 0 until r.height) {
+                write.position((r.height - 1 - y) * r.width * 4)
+                write.put(done.rgba, y * r.width * 4, r.width * 4)
+            }
+            write.position(0)
+            GLES20.glTexSubImage2D(
+                GLES20.GL_TEXTURE_2D, 0, r.left, glY, r.width, r.height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, write,
+            )
+        }
+        return into
+    }
+
+    /** The station logo found by itself, for the video playing (LogoMask's Auto); null: none looked for. */
+    @Volatile
+    var liveLogos: AndroidLiveLogos? = null
 
     /**
      * Step 3's start: deblocking, then deringing, as far as [picture] asks for them, over [from] — on the decoded

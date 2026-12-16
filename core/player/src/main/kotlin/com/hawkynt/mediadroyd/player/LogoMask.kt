@@ -37,7 +37,7 @@ data class LogoMask(val corner: Corner, val size: Float, val mode: Mode) {
         AUTO("Auto", "Found by itself as the film plays and taken out of the picture; what it hid comes back."),
         ;
 
-        /** Whether this hides a chosen rectangle (the stage's pass), rather than one found by itself. */
+        /** Whether this hides a chosen rectangle (the stage's pass), rather than a logo found by itself. */
         val hidesRectangle: Boolean get() = this != AUTO
 
         companion object {
@@ -59,6 +59,9 @@ data class LogoMask(val corner: Corner, val size: Float, val mode: Mode) {
     }
 
     companion object {
+        /** The logo found by itself (Mode.AUTO): no corner or size of its own. */
+        val AUTO = LogoMask(Corner.TOP_LEFT, 0.15f, Mode.AUTO)
+
         const val MIN_SIZE = 0.05f
         const val MAX_SIZE = 0.4f
 

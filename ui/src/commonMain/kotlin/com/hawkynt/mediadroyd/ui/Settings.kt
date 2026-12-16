@@ -456,6 +456,13 @@ fun SettingsScreen(
             },
             check = platform.pictureCheck,
         )
+        SwitchRow(
+            label = "Remove station logos",
+            detail = "A TV station's logo found by itself in every video as it plays and taken out of the picture. " +
+                "A show can still be set otherwise under Station logo in the player's gear.",
+            checked = settings.logoAuto,
+            onChange = { c -> update { it.logoAuto = c } },
+        )
 
         // Folders and shares with a picture of their own (set in the player's gear), nearest folder first.
         val folders = store.folderPictures().keys.sortedBy { it.source + "|" + it.folder }

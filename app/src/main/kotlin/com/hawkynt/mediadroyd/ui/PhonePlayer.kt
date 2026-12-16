@@ -1121,7 +1121,32 @@ fun PhonePlayer(
             engine.videoOutput = AndroidPlaybackEngine.SurfaceViewOutput(view)
         }
     }
-    androidx.compose.runtime.SideEffect { filterStage[0]?.filters = shownPicture }
+    // The station logo found by itself (LogoMask's Auto): looked for afresh in every video it is chosen for, the
+    // stage told where the video is four times a second.
+    val logoVideo = queue.getOrNull(index)?.videoPath
+        ?.takeIf { shownPicture.logo?.mode == com.hawkynt.mediadroyd.player.LogoMask.Mode.AUTO }
+    val liveLogos = remember(logoVideo) {
+        logoVideo?.let { com.hawkynt.mediadroyd.player.AndroidLiveLogos(context, it) }
+    }
+    DisposableEffect(liveLogos) {
+        onDispose {
+            if (filterStage[0]?.liveLogos === liveLogos) filterStage[0]?.liveLogos = null
+            liveLogos?.close()
+        }
+    }
+    LaunchedEffect(liveLogos) {
+        val live = liveLogos ?: return@LaunchedEffect
+        while (true) {
+            live.playing(engine.positionMs, engine.speed, engine.isPlaying)
+            // A stage made since (routeVideo) takes it too.
+            filterStage[0]?.liveLogos = live
+            kotlinx.coroutines.delay(250)
+        }
+    }
+    androidx.compose.runtime.SideEffect {
+        filterStage[0]?.filters = shownPicture
+        filterStage[0]?.liveLogos = liveLogos
+    }
     // Without the filters' stage, the statistics take each frame as the player releases it to the screen.
     val statisticsShown = state.statisticsShown
     DisposableEffect(engine, statisticsShown) {
@@ -1396,6 +1421,7 @@ fun PhonePlayer(
         override val speedFactor = judderFactor
         override val pictureCheck = check
         override val colorizers = offeredColorizers
+        override val logoAuto = true
         override val fitHint = "Pinch with two fingers to zoom; choosing a size resets the zoom."
         override val safeArea = safeArea
 

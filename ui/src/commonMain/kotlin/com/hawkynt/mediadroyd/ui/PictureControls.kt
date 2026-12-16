@@ -518,7 +518,7 @@ private fun LogoRow(picture: PictureAdjustment, auto: Boolean, take: (PictureAdj
         if (auto) {
             FilterChip(
                 selected = logo?.mode == LogoMask.Mode.AUTO,
-                onClick = { take(picture.copy(logo = LogoMask(LogoMask.Corner.TOP_LEFT, 0.15f, LogoMask.Mode.AUTO))) },
+                onClick = { take(picture.copy(logo = LogoMask.AUTO)) },
                 label = { Text(LogoMask.Mode.AUTO.label, fontSize = 15.sp) },
             )
         }
