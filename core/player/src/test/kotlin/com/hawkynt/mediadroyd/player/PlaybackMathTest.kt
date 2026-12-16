@@ -351,4 +351,20 @@ class PlaybackMathTest {
         assertEquals(PlaybackMath.LevelFill(0.5f, 0.5f), PlaybackMath.levelFill(2f))
         assertEquals(PlaybackMath.LevelFill(0.5f, 0.5f), PlaybackMath.levelFill(3f))
     }
+
+    @Test
+    fun `sound handed over now plays once everything queued before it has played`() {
+        assertEquals(1_250_000L, PlaybackMath.playoutAtUs(nowUs = 1_000_000, writtenUs = 400_000, playedUs = 150_000))
+    }
+
+    @Test
+    fun `a queue longer than half a second is counted whole, as a Galaxy S20 holds 680 ms`() {
+        assertEquals(1_680_000L, PlaybackMath.playoutAtUs(nowUs = 1_000_000, writtenUs = 5_680_000, playedUs = 5_000_000))
+    }
+
+    @Test
+    fun `a clock not yet started or run past what was written counts nothing queued, an absurd one at most three seconds`() {
+        assertEquals(1_000_000L, PlaybackMath.playoutAtUs(nowUs = 1_000_000, writtenUs = 100_000, playedUs = 200_000))
+        assertEquals(4_000_000L, PlaybackMath.playoutAtUs(nowUs = 1_000_000, writtenUs = 60_000_000, playedUs = 0))
+    }
 }

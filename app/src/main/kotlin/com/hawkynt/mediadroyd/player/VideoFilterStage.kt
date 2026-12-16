@@ -528,6 +528,11 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
     private val keptRing = intArrayOf(5, 6, KEPT_THIRD)
     private val keptAt = LongArray(3)
 
+    // When each kept frame is meant to be on screen (the time the decoder released it for), oldest first as keptAt.
+    // Frames arrive up to a few frames before that; timed by their arrival, the picture ran that much ahead of the
+    // sound.
+    private val keptDue = LongArray(3)
+
     // Blending's steady timeline (see BlendTimeline): every kept frame's steady time, oldest first as keptAt.
     private val blendTimeline = BlendTimeline()
     private val keptSteady = LongArray(3)
@@ -2256,6 +2261,8 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         keptRing[2] = oldest
         keptAt[0] = keptAt[1]
         keptAt[1] = keptAt[2]
+        keptDue[0] = keptDue[1]
+        keptDue[1] = keptDue[2]
         keptSteady[0] = keptSteady[1]
         keptSteady[1] = keptSteady[2]
         keptCut[0] = keptCut[1]
@@ -2263,7 +2270,8 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         val target = frames[keptRing[2]].ensure(keptWidth, keptHeight)
         restoration.sharpen(source, target, picture.sharpness, picture.clarity)
         keptAt[2] = System.nanoTime()
-        keptSteady[2] = blendTimeline.arrived(keptAt[2])
+        keptDue[2] = frameTimestamp.takeIf { kotlin.math.abs(it - keptAt[2]) < DUE_WITHIN_NS } ?: keptAt[2]
+        keptSteady[2] = blendTimeline.arrived(keptDue[2])
         kept = minOf(kept + 1, 3)
         // A cut after the frame before, judged by a small luma read-back of each kept frame — for blending and the
         // networks; Motion's own search judges its pairs.
@@ -2286,17 +2294,16 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         }
         val motion = picture.interpolation.isMotionCompensated
         if (motion) searchMotion(keptWidth, keptHeight) else motionLumas.fill(null)
-        // Blending runs half a frame behind, Motion two frames; the sound is told to wait as long.
+        // Blending runs as far behind its frames' times as its timeline does, Motion two frames; the sound is told to
+        // wait as long.
         if (kept >= 2) {
-            val intervalMs = (keptAt[2] - keptAt[1]) / 1_000_000L
+            val intervalMs = (keptDue[2] - keptDue[1]) / 1_000_000L
             latencyMs = if (motion) {
                 (intervalMs * 2).toInt().coerceIn(0, MAX_MOTION_LATENCY_MS)
             } else {
-                // A frame and a quarter behind on the timeline, the mix centred half a frame before that.
-                val behindNs = blendTimeline.delayNs - blendTimeline.intervalNs / 2
-                (behindNs / 1_000_000L).toInt().coerceIn(0, MAX_LATENCY_MS)
+                (blendTimeline.delayNs / 1_000_000L).toInt().coerceIn(0, MAX_LATENCY_MS)
             } + deinterlaceLatencyMs
-            latencyFrames = (if (motion) 2f else 0.75f + blendTimeline.extraFrames) + deinterlaceFrames
+            latencyFrames = (if (motion) 2f else blendTimeline.delayFrames) + deinterlaceFrames
         }
     }
 
@@ -2498,9 +2505,9 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         val previous = keptRing[if (kept >= 2) later - 1 else later]
         val width = frames[current].width
         val height = frames[current].height
-        val interval = (keptAt[2] - keptAt[1]).takeIf { kept >= 2 && it > 0 } ?: 1L
+        val interval = (keptDue[2] - keptDue[1]).takeIf { kept >= 2 && it > 0 } ?: 1L
         val phase = if (picture.interpolation.isMotionCompensated) {
-            (frameTimeNanos - keptAt[2]).toFloat() / interval
+            (frameTimeNanos - keptDue[2]).toFloat() / interval
         } else {
             blendPhase
         }
@@ -3168,6 +3175,8 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         var latencyFrames = 0f
             private set
 
+        /** A frame's own time further from its arrival than this is no time to go by (a stale or missing stamp). */
+        private const val DUE_WITHIN_NS = 500_000_000L
         private const val MAX_LATENCY_MS = 100
 
         /** How long a snapshot waits for a picture drawn before it gives up. */

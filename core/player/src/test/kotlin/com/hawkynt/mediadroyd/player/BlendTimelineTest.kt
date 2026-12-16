@@ -50,6 +50,16 @@ class BlendTimelineTest {
     }
 
     @Test
+    fun `the sound waits exactly as many frames as the timeline runs behind`() {
+        val timeline = BlendTimeline()
+        var t = 0L
+        repeat(50) { timeline.arrived(t); t += frame }
+        assertEquals(timeline.delayNs.toDouble() / timeline.intervalNs, timeline.delayFrames.toDouble(), 0.01)
+        timeline.extraFrames = 1
+        assertEquals(timeline.delayNs.toDouble() / timeline.intervalNs, timeline.delayFrames.toDouble(), 0.01)
+    }
+
+    @Test
     fun `the timeline runs a frame and a quarter behind`() {
         val timeline = BlendTimeline()
         var t = 0L
