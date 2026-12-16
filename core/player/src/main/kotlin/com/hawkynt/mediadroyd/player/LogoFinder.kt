@@ -337,6 +337,20 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
     /** For each pixel, which of its four sides ([SIDES]) cross the logo's own edges, a bit each. */
     private var cuts: ByteArray = ByteArray(0)
 
+    // Scratch [fill] works in, kept from picture to picture instead of made anew for each: one map is filled on one
+    // thread at a time (the player's, or the learning one's before the map is put in place).
+    private var before: ByteArray? = null
+    private var guide: FloatArray? = null
+    private var value: FloatArray? = null
+    private var constant: FloatArray? = null
+    private var known: BooleanArray? = null
+
+    private inline fun scratch(size: Int, kept: () -> ByteArray?): ByteArray =
+        kept()?.takeIf { it.size == size } ?: ByteArray(size)
+
+    private inline fun floats(size: Int, kept: () -> FloatArray?): FloatArray =
+        kept()?.takeIf { it.size == size } ?: FloatArray(size)
+
     /** What the blend changed last time, for the next frame's to start from (see fill's quick). */
     private var settled: FloatArray = FloatArray(0)
 
@@ -347,13 +361,18 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
     private var neighbourIndex: IntArray = IntArray(0)
 
     /** [unknown]'s pixels layer by layer from the known picture round them. */
-    private fun orderOf(unknown: BooleanArray): IntArray {
+    private fun orderOf(unknown: BooleanArray): IntArray = layersOf(unknown).first
+
+    /** [orderOf], with where in it each layer starts (and, last, its end). */
+    private fun layersOf(unknown: BooleanArray): Pair<IntArray, IntArray> {
         val known = BooleanArray(unknown.size) { !unknown[it] }
         val queued = BooleanArray(unknown.size)
         val out = ArrayList<Int>()
+        val starts = ArrayList<Int>()
         var layer = unknown.indices.filter { p -> unknown[p] && neighbours(p).any { known[it] } }
         layer.forEach { queued[it] = true }
         while (layer.isNotEmpty()) {
+            starts += out.size
             out += layer
             layer.forEach { known[it] = true }
             val next = ArrayList<Int>()
@@ -366,7 +385,8 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
             layer = next
         }
         // A box filling a whole picture's border cannot be reached: left as it is.
-        return out.toIntArray()
+        starts += out.size
+        return out.toIntArray() to starts.toIntArray()
     }
 
     private fun neighbours(p: Int): List<Int> {
@@ -385,6 +405,7 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
     /** This map with every pixel of its box painted over from round it: what stands in until the logo is learned. */
     fun paintedOver(): LogoMap = apply {
         through = FloatArray(mask.size * 3) { if (mask[it / 3]) 0f else 1f }
+        planned = null
     }
 
     /** A learner for this logo: [Learner.add] a stretch of film's frames, then [Learner.finish]. */
@@ -572,6 +593,7 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
                 mask[p] && ((0 until 3).any { t[p * 3 + it] < COLOURED } || neighbours(p).any { hard[it] } || hard[p])
             }
             paintOrder = orderOf(painted)
+            planned = null
             return target
         }
     }
@@ -580,59 +602,166 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
      * [frame] with the logo taken out; a frame of another size is handed back as it is. [quick], for frames shown as
      * they come: the blend starts from where the last frame's settled and goes over the pixels a few times only
      * ([QUICK_BLENDING]), the painted ones evened out less ([QUICK_SMOOTHING]) — a film changes little from frame to
-     * frame, so the blend catches up within a few.
+     * frame, so the blend catches up within a few. Its work pixel by pixel is shared out by [spread]: the rounds of
+     * evening out and of blending go over the pixels as a checkerboard does — all of one colour, then all of the
+     * other —, so each colour's pixels, depending only on the other's, are worked on side by side; however they are
+     * shared out, the result is the same.
      */
-    fun fill(frame: PrepareFrame, quick: Boolean = false): PrepareFrame {
+    fun fill(frame: PrepareFrame, quick: Boolean = false, spread: Spread = Spread.ALONE): PrepareFrame {
         if (frame.width != width || frame.height != height) return frame
         // The pixels letting enough through recovered first, so what is grown in from them is the picture, not the logo.
-        val base = frame.rgba.copyOf()
-        for (p in order) {
-            if (painted[p]) continue
-            for (k in 0 until 3) {
-                val t = through[p * 3 + k]
-                if (t >= 1f) continue
-                val v = frame.rgba[p * 4 + k].toInt() and 255
-                base[p * 4 + k] = (((v - added[p * 3 + k]) / t).coerceIn(0f, 255f) + 0.5f).toInt().toByte()
-            }
-        }
-        val out = grow(base, if (quick) QUICK_SMOOTHING else SMOOTHING)
+        val out = grow(recovered(frame, spread), if (quick) QUICK_SMOOTHING else SMOOTHING, spread)
+        lifted(frame, out, spread)
+        blend(out, quick, spread)
+        return PrepareFrame(frame.timeUs, width, height, out, frame.topFieldFirst)
+    }
+
+    /**
+     * [out] — [frame] [recovered], its painted pixels grown in from round them — with the painted pixels that let some
+     * of the picture through lifted by it, and the single pixels that threw off evened out.
+     */
+    private fun lifted(frame: PrepareFrame, out: ByteArray, spread: Spread) {
+        val plan = plan()
+        val pixels = plan.pixels
+        spread.over(pixels.size) { from, to -> lift(frame, out, plan, from, to) }
+        // Single pixels the subtraction threw off: each painted one it lifted the median of its neighbourhood (the ones
+        // grown in alone are smooth already).
+        val before = scratch(out.size) { before }.also { before = it }
+        System.arraycopy(out, 0, before, 0, out.size)
+        spread.over(pixels.size) { from, to -> evened(before, out, plan, from, to) }
+    }
+
+    private fun lift(frame: PrepareFrame, out: ByteArray, plan: Plan, from: Int, to: Int) {
+        val pixels = plan.pixels
         val recovered = FloatArray(3)
         val grownIn = FloatArray(3)
-        for (p in paintOrder) {
-            var least = 1f
-            for (k in 0 until 3) least = minOf(least, through[p * 3 + k])
-            if (least <= OPAQUE) continue
+        for (i in from until to) {
+            val p = pixels[i]
             for (k in 0 until 3) {
                 val v = frame.rgba[p * 4 + k].toInt() and 255
-                recovered[k] = ((v - added[p * 3 + k]) / through[p * 3 + k].coerceAtLeast(OPAQUE)).coerceIn(0f, 255f)
+                recovered[k] = ((v - added[p * 3 + k]) * plan.inverse[i * 3 + k]).coerceIn(0f, 255f)
                 grownIn[k] = (out[p * 4 + k].toInt() and 255).toFloat()
             }
             // Little coming through, the subtraction lifts the noise with it, colour worst (it is kept at half the
             // resolution): there only the brightness is taken from it, the colour from around.
-            val lift = smooth(least, OPAQUE, RECOVERED) * (luma(recovered) - luma(grownIn))
-            val colour = smooth(least, RECOVERED, COLOURED)
+            val lift = plan.lift[i] * (luma(recovered) - luma(grownIn))
+            val colour = plan.colour[i]
             for (k in 0 until 3) {
                 val v = (grownIn[k] + lift) * (1 - colour) + recovered[k] * colour
                 out[p * 4 + k] = (v + 0.5f).toInt().coerceIn(0, 255).toByte()
             }
         }
-        // Single pixels the subtraction threw off: each painted one it lifted the median of its neighbourhood (the ones
-        // grown in alone are smooth already).
-        val before = out.copyOf()
+    }
+
+    private fun evened(before: ByteArray, out: ByteArray, plan: Plan, from: Int, to: Int) {
+        val pixels = plan.pixels
         val near = IntArray(9)
-        for (p in paintOrder) {
-            val x = p % width
-            val y = p / width
-            if (x == 0 || y == 0 || x == width - 1 || y == height - 1) continue
-            if (minOf(through[p * 3], through[p * 3 + 1], through[p * 3 + 2]) <= OPAQUE) continue
+        val row = width * 4
+        for (i in from until to) {
+            if (!plan.inner[i]) continue
+            val p = pixels[i]
             for (k in 0 until 3) {
-                var c = 0
-                for (dy in -1..1) for (dx in -1..1) near[c++] = before[((y + dy) * width + x + dx) * 4 + k].toInt() and 255
-                out[p * 4 + k] = medianOf9(near).toByte()
+                val c = p * 4 + k
+                near[0] = before[c - row - 4].toInt() and 255
+                near[1] = before[c - row].toInt() and 255
+                near[2] = before[c - row + 4].toInt() and 255
+                near[3] = before[c - 4].toInt() and 255
+                near[4] = before[c].toInt() and 255
+                near[5] = before[c + 4].toInt() and 255
+                near[6] = before[c + row - 4].toInt() and 255
+                near[7] = before[c + row].toInt() and 255
+                near[8] = before[c + row + 4].toInt() and 255
+                out[c] = medianOf9(near).toByte()
             }
         }
-        blend(out, quick)
-        return PrepareFrame(frame.timeUs, width, height, out, frame.topFieldFirst)
+    }
+
+    /**
+     * What [fill] works with, worked out once from what was learned. For [lifted]: the painted pixels some of the
+     * picture comes through ([pixels]), for each its share of the lift and of the colour, 1 / how much comes through in
+     * each colour, and whether it is clear of the box's border (for the median). For the rounds: the painted pixels
+     * clear of the border ([evening]) and the blended ones ([blending], their places among them), each by colour of a
+     * checkerboard; where each layer of the painted pixels grown in starts ([layers], [paintOrder]'s, its end last);
+     * and for each blended pixel's four sides, where its neighbour's value is among the blended ([near], −1: not
+     * among them), and the share each side has ([share]).
+     */
+    private class Plan(
+        val pixels: IntArray,
+        val lift: FloatArray,
+        val colour: FloatArray,
+        val inverse: FloatArray,
+        val inner: BooleanArray,
+        val evening: Array<IntArray>,
+        val blending: Array<IntArray>,
+        val layers: IntArray,
+        val near: IntArray,
+        val share: FloatArray,
+    )
+
+    private var planned: Plan? = null
+
+    /** [pixels] parted by the colour of a checkerboard they fall on, as [at] places them. */
+    private fun checkered(count: Int, at: (Int) -> Int): Array<IntArray> {
+        val black = ArrayList<Int>()
+        val white = ArrayList<Int>()
+        for (i in 0 until count) {
+            val p = at(i)
+            if ((p % width + p / width) % 2 == 0) black += i else white += i
+        }
+        return arrayOf(black.toIntArray(), white.toIntArray())
+    }
+
+    private fun plan(): Plan = planned ?: run {
+        val pixels = paintOrder.filter { p -> minOf(through[p * 3], through[p * 3 + 1], through[p * 3 + 2]) > OPAQUE }
+        val least = FloatArray(pixels.size) { i ->
+            val p = pixels[i]
+            minOf(through[p * 3], through[p * 3 + 1], through[p * 3 + 2])
+        }
+        val inner = paintOrder.filter { p ->
+            val x = p % width
+            val y = p / width
+            x > 0 && y > 0 && x < width - 1 && y < height - 1
+        }
+        Plan(
+            pixels.toIntArray(),
+            FloatArray(pixels.size) { smooth(least[it], OPAQUE, RECOVERED) },
+            FloatArray(pixels.size) { smooth(least[it], RECOVERED, COLOURED) },
+            FloatArray(pixels.size * 3) { 1f / through[pixels[it / 3] * 3 + it % 3].coerceAtLeast(OPAQUE) },
+            BooleanArray(pixels.size) {
+                val x = pixels[it] % width
+                val y = pixels[it] / width
+                x > 0 && y > 0 && x < width - 1 && y < height - 1
+            },
+            checkered(inner.size) { inner[it] }.map { side -> IntArray(side.size) { inner[side[it]] } }.toTypedArray(),
+            checkered(blended.size) { blended[it] },
+            layersOf(painted).second,
+            IntArray(blended.size * 4) { e -> neighbourIndex[e].let { j -> if (j >= 0) j * 3 else -1 } },
+            FloatArray(blended.size) { i ->
+                val sides = (0 until 4).count { neighbourPixel[i * 4 + it] >= 0 }
+                if (sides == 0) 0f else 1f / sides
+            },
+        ).also { planned = it }
+    }
+
+    /**
+     * [frame]'s RGBA (a copy) with the logo subtracted where enough comes through — [fill]'s first step, what keeps the
+     * picture's own detail —; the painted pixels ([isPainted]) and everything else as they are.
+     */
+    private fun recovered(frame: PrepareFrame, spread: Spread): ByteArray {
+        val base = frame.rgba.copyOf()
+        spread.over(order.size) { from, to ->
+            for (i in from until to) {
+                val p = order[i]
+                if (painted[p]) continue
+                for (k in 0 until 3) {
+                    val t = through[p * 3 + k]
+                    if (t >= 1f) continue
+                    val v = frame.rgba[p * 4 + k].toInt() and 255
+                    base[p * 4 + k] = (((v - added[p * 3 + k]) / t).coerceIn(0f, 255f) + 0.5f).toInt().toByte()
+                }
+            }
+        }
+        return base
     }
 
     /**
@@ -642,61 +771,68 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
      * What the logo leaves where it was measured a little off — its shape, a step along its edges — goes; the level
      * comes from the picture round it.
      */
-    private fun blend(out: ByteArray, quick: Boolean) {
+    private fun blend(out: ByteArray, quick: Boolean, spread: Spread) {
         if (blended.isEmpty()) return
         val count = blended.size
-        val guide = FloatArray(count * 3)
+        val guide = floats(count * 3) { guide }.also { guide = it }
         for ((i, p) in blended.withIndex()) {
             for (k in 0 until 3) guide[i * 3 + k] = (out[p * 4 + k].toInt() and 255).toFloat()
         }
         val previous = settled.takeIf { quick && it.size == count * 3 }
-        val value = FloatArray(count * 3) { guide[it] + (previous?.get(it) ?: 0f) }
+        val value = floats(count * 3) { value }.also { value = it }
+        for (i in 0 until count * 3) value[i] = guide[i] + (previous?.get(i) ?: 0f)
         // Each pixel's four neighbours: inside (where in value) or outside, whose fixed value counts as it is, together
         // with every side's step kept — what does not change from round to round summed once, ahead of them.
+        val plan = plan()
         val inside = neighbourIndex
-        val near = IntArray(count * 4) { -1 }
-        val constant = FloatArray(count * 3)
-        val share = FloatArray(count)
-        for (i in 0 until count) {
-            var n = 0
-            for (side in 0 until 4) {
-                val e = i * 4 + side
-                val q = neighbourPixel[e]
-                if (q < 0) continue
-                n++
-                val j = inside[e]
-                if (j >= 0) near[e] = j * 3
-                val cut = cuts[blended[i]].toInt() and (1 shl side) != 0
-                for (k in 0 until 3) {
-                    val there = if (j >= 0) guide[j * 3 + k] else (out[q * 4 + k].toInt() and 255).toFloat()
-                    constant[i * 3 + k] += (if (j < 0) there else 0f) + (if (cut) 0f else guide[i * 3 + k] - there)
+        val near = plan.near
+        val constant = floats(count * 3) { constant }.also { constant = it }
+        constant.fill(0f)
+        val share = plan.share
+        spread.over(count) { from, to ->
+            for (i in from until to) {
+                for (side in 0 until 4) {
+                    val e = i * 4 + side
+                    val q = neighbourPixel[e]
+                    if (q < 0) continue
+                    val j = inside[e]
+                    val cut = cuts[blended[i]].toInt() and (1 shl side) != 0
+                    for (k in 0 until 3) {
+                        val there = if (j >= 0) guide[j * 3 + k] else (out[q * 4 + k].toInt() and 255).toFloat()
+                        constant[i * 3 + k] += (if (j < 0) there else 0f) + (if (cut) 0f else guide[i * 3 + k] - there)
+                    }
                 }
             }
-            share[i] = if (n == 0) 0f else 1f / n
         }
-        repeat(if (quick) QUICK_BLENDING else BLENDING) {
-            for (i in 0 until count) {
-                val part = share[i]
-                if (part == 0f) continue
-                val a = near[i * 4]
-                val b = near[i * 4 + 1]
-                val c = near[i * 4 + 2]
-                val d = near[i * 4 + 3]
-                for (k in 0 until 3) {
-                    var sum = constant[i * 3 + k]
-                    if (a >= 0) sum += value[a + k]
-                    if (b >= 0) sum += value[b + k]
-                    if (c >= 0) sum += value[c + k]
-                    if (d >= 0) sum += value[d + k]
-                    val old = value[i * 3 + k]
-                    value[i * 3 + k] = old + OVER_RELAXATION * (sum * part - old)
+        val colours = plan.blending
+        repeat((if (quick) QUICK_BLENDING else BLENDING) * 2) { half ->
+            val colour = colours[half % 2]
+            spread.over(colour.size) { from, to ->
+                for (slot in from until to) {
+                    val i = colour[slot]
+                    val part = share[i]
+                    if (part == 0f) continue
+                    val a = near[i * 4]
+                    val b = near[i * 4 + 1]
+                    val c = near[i * 4 + 2]
+                    val d = near[i * 4 + 3]
+                    for (k in 0 until 3) {
+                        var sum = constant[i * 3 + k]
+                        if (a >= 0) sum += value[a + k]
+                        if (b >= 0) sum += value[b + k]
+                        if (c >= 0) sum += value[c + k]
+                        if (d >= 0) sum += value[d + k]
+                        val old = value[i * 3 + k]
+                        value[i * 3 + k] = old + OVER_RELAXATION * (sum * part - old)
+                    }
                 }
             }
         }
         for ((i, p) in blended.withIndex()) {
             for (k in 0 until 3) out[p * 4 + k] = (value[i * 3 + k] + 0.5f).toInt().coerceIn(0, 255).toByte()
         }
-        settled = FloatArray(count * 3) { value[it] - guide[it] }
+        if (settled.size != count * 3) settled = FloatArray(count * 3)
+        for (i in 0 until count * 3) settled[i] = value[i] - guide[i]
     }
 
     private fun smooth(x: Float, from: Float, to: Float): Float {
@@ -707,51 +843,64 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
     private fun luma(c: FloatArray) = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]
 
     /** [rgba] (taken over) with the painted pixels grown in from around them, then evened out [rounds] times. */
-    private fun grow(rgba: ByteArray, rounds: Int): ByteArray {
+    private fun grow(rgba: ByteArray, rounds: Int, spread: Spread): ByteArray {
         val out = rgba
-        val known = BooleanArray(mask.size) { !painted[it] }
-        for (p in paintOrder) {
-            val x = p % width
-            val y = p / width
-            var weight = 0
-            var r = 0
-            var g = 0
-            var b = 0
-            for (dy in -1..1) for (dx in -1..1) {
-                if (dx == 0 && dy == 0) continue
-                val nx = x + dx
-                val ny = y + dy
-                if (nx !in 0 until width || ny !in 0 until height) continue
-                val n = ny * width + nx
-                if (!known[n]) continue
-                val k = if (dx == 0 || dy == 0) 2 else 1
-                r += k * (out[n * 4].toInt() and 255)
-                g += k * (out[n * 4 + 1].toInt() and 255)
-                b += k * (out[n * 4 + 2].toInt() and 255)
-                weight += k
+        val known = known?.takeIf { it.size == mask.size } ?: BooleanArray(mask.size).also { known = it }
+        for (i in known.indices) known[i] = !painted[i]
+        // Layer by layer from the known picture round them, each pixel of a layer from those known before it.
+        val layers = plan().layers
+        for (layer in 0 until layers.size - 1) {
+            val start = layers[layer]
+            spread.over(layers[layer + 1] - start) { from, to ->
+                for (i in start + from until start + to) grownIn(out, known, paintOrder[i])
             }
-            if (weight > 0) {
-                out[p * 4] = ((r + weight / 2) / weight).toByte()
-                out[p * 4 + 1] = ((g + weight / 2) / weight).toByte()
-                out[p * 4 + 2] = ((b + weight / 2) / weight).toByte()
-            }
-            known[p] = true
+            for (i in start until layers[layer + 1]) known[paintOrder[i]] = true
         }
         // Evened out — each the mean of the four beside it, over and over — so the colours round meet smoothly instead
         // of running in as streaks.
-        repeat(rounds) {
-            for (p in paintOrder) {
-                val x = p % width
-                val y = p / width
-                if (x == 0 || y == 0 || x == width - 1 || y == height - 1) continue
-                for (k in 0 until 3) {
-                    val sum = (out[(p - 1) * 4 + k].toInt() and 255) + (out[(p + 1) * 4 + k].toInt() and 255) +
-                        (out[(p - width) * 4 + k].toInt() and 255) + (out[(p + width) * 4 + k].toInt() and 255)
-                    out[p * 4 + k] = ((sum + 2) / 4).toByte()
+        val colours = plan().evening
+        repeat(rounds * 2) { half ->
+            val colour = colours[half % 2]
+            spread.over(colour.size) { from, to ->
+                for (c in from until to) {
+                    val p = colour[c]
+                    for (k in 0 until 3) {
+                        val sum = (out[(p - 1) * 4 + k].toInt() and 255) + (out[(p + 1) * 4 + k].toInt() and 255) +
+                            (out[(p - width) * 4 + k].toInt() and 255) + (out[(p + width) * 4 + k].toInt() and 255)
+                        out[p * 4 + k] = ((sum + 2) / 4).toByte()
+                    }
                 }
             }
         }
         return out
+    }
+
+    /** Painted pixel [p] grown in: the weighted mean of its [known] neighbours in [out], those beside it counting double. */
+    private fun grownIn(out: ByteArray, known: BooleanArray, p: Int) {
+        val x = p % width
+        val y = p / width
+        var weight = 0
+        var r = 0
+        var g = 0
+        var b = 0
+        for (dy in -1..1) for (dx in -1..1) {
+            if (dx == 0 && dy == 0) continue
+            val nx = x + dx
+            val ny = y + dy
+            if (nx !in 0 until width || ny !in 0 until height) continue
+            val n = ny * width + nx
+            if (!known[n]) continue
+            val k = if (dx == 0 || dy == 0) 2 else 1
+            r += k * (out[n * 4].toInt() and 255)
+            g += k * (out[n * 4 + 1].toInt() and 255)
+            b += k * (out[n * 4 + 2].toInt() and 255)
+            weight += k
+        }
+        if (weight > 0) {
+            out[p * 4] = ((r + weight / 2) / weight).toByte()
+            out[p * 4 + 1] = ((g + weight / 2) / weight).toByte()
+            out[p * 4 + 2] = ((b + weight / 2) / weight).toByte()
+        }
     }
 
     companion object {
