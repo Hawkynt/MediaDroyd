@@ -5,7 +5,7 @@ import java.io.File
 
 /**
  * What a batch of the desktop's batch converter does to each of its files, any mix of: [deinterlace] (one the
- * preparation bakes in, by its CPU reference), [denoise] (the stage's edge-preserving filter), [autoCorrect] (levels
+ * preparation bakes in, by its CPU reference, or Film: pulldown undone by the platform, BatchFilm), [denoise] (the stage's edge-preserving filter), [autoCorrect] (levels
  * and colour measured from the film, AutoColour), [interpolation] (an in-between network, doubling the frame rate) and
  * [upscaler] (a neural upscaler). They run in that order: deinterlaced first ([before]), cleaned and corrected on the
  * picture stage ([stage]), then the in-betweens made and every picture enlarged ([networks]).
@@ -30,9 +30,12 @@ data class BatchSettings(
         get() = deinterlace == PictureAdjustment.Deinterlace.OFF && denoise == Denoise.OFF && !autoCorrect &&
             interpolation == PictureAdjustment.Interpolation.OFF && upscaler == null
 
-    /** The first chain: the deinterlacing alone; null without one. */
+    /** Pulldown undone first (BatchFilm), rather than deinterlaced. */
+    val film: Boolean get() = deinterlace == PictureAdjustment.Deinterlace.FILM
+
+    /** The first chain: the deinterlacing alone; null without one, or for [film]. */
     val before: PrepareRecipe?
-        get() = if (deinterlace == PictureAdjustment.Deinterlace.OFF) {
+        get() = if (deinterlace == PictureAdjustment.Deinterlace.OFF || film) {
             null
         } else {
             PrepareRecipe(deinterlace, fieldRate = false, PictureAdjustment.Interpolation.OFF, enlarger = null)
@@ -64,8 +67,8 @@ data class BatchSettings(
         ).joinToString(", ")
 
     companion object {
-        /** The deinterlacers a batch offers: those the preparation bakes in. */
-        val deinterlacers: List<PictureAdjustment.Deinterlace> =
+        /** The deinterlacers a batch offers: Film, and those the preparation bakes in. */
+        val deinterlacers: List<PictureAdjustment.Deinterlace> = listOf(PictureAdjustment.Deinterlace.FILM) +
             PictureAdjustment.Deinterlace.entries.filter { it != PictureAdjustment.Deinterlace.OFF && PrepareRecipe.bakes(it) }
 
         /** The smooth motion a batch offers: the in-between networks. */
@@ -148,16 +151,105 @@ data class BatchQueue(val items: List<Item> = emptyList(), private val lastId: L
     fun next(): Item? = items.firstOrNull { it.state is State.Waiting }
 }
 
+/**
+ * How far a conversion is, for the progress window: [fraction] of the film read, the [framesWritten] and how many a
+ * second the last seconds wrote ([fps]), the time it has taken ([elapsedMs]) and, once a little is done, the time left
+ * ([etaMs]: the time so far stretched over the film still to come); the newest picture read ([original]) and the
+ * newest written ([converted]), for the previews.
+ */
+data class BatchProgress(
+    val fraction: Float,
+    val framesWritten: Int,
+    val fps: Float,
+    val elapsedMs: Long,
+    val etaMs: Long?,
+    val original: PrepareFrame?,
+    val converted: PrepareFrame?,
+) {
+    /**
+     * Keeps a conversion's figures as its frames are [read] and [written], [now] the progress as it stands; [due] when
+     * the next report is wanted (twice a second, [reported] after each). [durationUs]: the film's length, 0 unknown;
+     * [clock] in ms.
+     */
+    class Meter(private val durationUs: Long, private val clock: () -> Long = System::currentTimeMillis) {
+        private val began = clock()
+        private var readUs = 0L
+        private var written = 0
+        private var original: PrepareFrame? = null
+        private var converted: PrepareFrame? = null
+        private val times = ArrayDeque<Long>()
+        private var reportedAt = Long.MIN_VALUE
+
+        /** A frame decoded, at [frame]'s time. */
+        fun read(frame: PrepareFrame) {
+            original = frame
+            readUs = maxOf(readUs, frame.timeUs)
+        }
+
+        /** A frame written. */
+        fun written(frame: PrepareFrame) {
+            converted = frame
+            written++
+            val t = clock()
+            times.addLast(t)
+            while (times.size > 2 && t - times.first() > SPEED_WINDOW_MS) times.removeFirst()
+            if (original == null) readUs = maxOf(readUs, frame.timeUs)
+        }
+
+        /** Whether a report is due: none yet, or the last [REPORT_MS] ago. */
+        fun due(): Boolean = reportedAt == Long.MIN_VALUE || clock() - reportedAt >= REPORT_MS
+
+        /** A report went out now. */
+        fun reported() {
+            reportedAt = clock()
+        }
+
+        /** The progress as it stands. */
+        fun now(): BatchProgress {
+            val t = clock()
+            val elapsed = t - began
+            val fraction = if (durationUs > 0) (readUs.toFloat() / durationUs).coerceIn(0f, 1f) else 0f
+            val fps = if (times.size < 2) 0f else (times.size - 1) * 1000f / (times.last() - times.first()).coerceAtLeast(1)
+            val eta = if (fraction >= MIN_FRACTION && fraction < 1f) (elapsed * (1 - fraction) / fraction).toLong() else null
+            return BatchProgress(fraction, written, fps, elapsed, eta, original, converted)
+        }
+
+        private companion object {
+            /** The seconds the speed is taken over. */
+            const val SPEED_WINDOW_MS = 5_000L
+
+            /** How often the window hears. */
+            const val REPORT_MS = 500L
+
+            /** Under this share done, the time left is a guess not worth showing. */
+            const val MIN_FRACTION = 0.005f
+        }
+    }
+}
+
 /** The picture stage run over a batch's frames, one at a time, in order. */
 interface BatchStage : AutoCloseable {
     /** [frame] as the stage's picture has it, at its own size. */
     fun process(frame: PrepareFrame): PrepareFrame
 }
 
-/** What a platform brings to a batch: a preparation's media and the picture stage. */
+/**
+ * Film for a batch: telecined video's pulldown undone, frames in, the film's own frames out — each [add] answering
+ * with the frames a finished cycle keeps (none meanwhile), [finish] with what is left once the video ends.
+ */
+interface BatchFilm {
+    fun add(frame: PrepareFrame): List<PrepareFrame>
+
+    fun finish(): List<PrepareFrame>
+}
+
+/** What a platform brings to a batch: a preparation's media, the picture stage and Film. */
 interface BatchMedia : PrepareMedia {
     /** The stage running [picture] over frames; null where it cannot be set up. */
     fun stage(picture: PictureAdjustment): BatchStage?
+
+    /** Film's pulldown undoing, fresh for one video; null where the platform has none. */
+    fun film(): BatchFilm? = null
 }
 
 /**
@@ -179,36 +271,46 @@ class BatchRunner(private val media: BatchMedia) {
     }
 
     /**
-     * [location] converted as [settings] say into [out]; [progress] hears how much of the film is done (1 once it is).
+     * [location] converted as [settings] say into [out]; [progress] hears how far it is twice a second (BatchProgress),
+     * and once more when it is done.
      * Throws [Stopped] where stopped, PrepareFailed or another exception where it failed — [out] then not made.
      */
-    fun convert(location: String, settings: BatchSettings, out: File, progress: (Float) -> Unit) {
+    fun convert(location: String, settings: BatchSettings, out: File, progress: (BatchProgress) -> Unit) {
         stopAsked = false
         val part = File(out.path + ".part.mkv").also { it.delete() }
         try {
-            run(location, settings, out, part, progress)
+            val meter = run(location, settings, out, part, progress)
+            progress(meter.now().copy(fraction = 1f, etaMs = 0))
         } catch (e: Throwable) {
             out.delete()
             throw e
         } finally {
             part.delete()
         }
-        progress(1f)
     }
 
-    private fun run(location: String, settings: BatchSettings, out: File, part: File, progress: (Float) -> Unit) {
+    private fun run(
+        location: String,
+        settings: BatchSettings,
+        out: File,
+        part: File,
+        progress: (BatchProgress) -> Unit,
+    ): BatchProgress.Meter {
         val durationUs = runCatching { media.durationUs(location) }.getOrDefault(0L)
         val correction = if (settings.autoCorrect) AutoColour.measure(samples(location, durationUs)) else {
             AutoColour.Correction.None
         }
         val picture = settings.stage(correction)
         val stage = picture?.let { media.stage(it) ?: throw PrepareFailed("The picture stage cannot run here.") }
+        val film = if (settings.film) media.film() ?: throw PrepareFailed("Film cannot run here.") else null
         val networks = settings.networks
         val steps = networks?.let { media.steps(it) ?: throw PrepareFailed("The networks cannot run on this computer.") }
         var writer: PrepareWriter? = null
         var first: PrepareFrame? = null
+        val meter = BatchProgress.Meter(durationUs)
         try {
             fun write(frame: PrepareFrame) {
+                meter.written(frame)
                 writer?.let {
                     it.write(frame)
                     return
@@ -230,11 +332,20 @@ class BatchRunner(private val media: BatchMedia) {
             val chain = settings.before?.let { PrepareChain(it, NO_STEPS, staged) }
             media.frames(location, 0) { frame ->
                 if (stopAsked) throw Stopped()
-                if (chain == null) staged(frame) else chain.push(frame)
-                if (durationUs > 0) progress((frame.timeUs.toFloat() / durationUs).coerceIn(0f, 0.99f))
+                meter.read(frame)
+                when {
+                    film != null -> film.add(frame).forEach(staged)
+                    chain != null -> chain.push(frame)
+                    else -> staged(frame)
+                }
+                if (meter.due()) {
+                    meter.reported()
+                    progress(meter.now().let { it.copy(fraction = it.fraction.coerceAtMost(0.99f)) })
+                }
                 true
             }
             chain?.finish()
+            film?.finish()?.forEach(staged)
             second?.finish()
             val lone = first
             if (writer == null && lone != null) {
@@ -249,6 +360,7 @@ class BatchRunner(private val media: BatchMedia) {
         }
         if (stopAsked) throw Stopped()
         media.join(listOf(part), location, out)
+        return meter
     }
 
     /** [SAMPLES] frames spread over the film, for auto-correct to measure. */

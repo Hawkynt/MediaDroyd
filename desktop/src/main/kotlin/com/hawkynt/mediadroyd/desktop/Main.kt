@@ -120,6 +120,17 @@ fun main(args: Array<String>) = application {
         refreshMatcher?.restore()
         exitApplication()
     }
+    // The batch converter's progress, in a window of its own while a batch runs; closing it leaves the batch running.
+    if (batching.running && batching.progressShown) {
+        Window(
+            onCloseRequest = { batching.progressShown = false },
+            title = "Converting – MediaDroyd",
+            icon = icon,
+            state = androidx.compose.ui.window.rememberWindowState(width = 960.dp, height = 640.dp),
+        ) {
+            MediaDroydTheme { BatchProgressWindow(batching) }
+        }
+    }
     Window(onCloseRequest = close, title = "MediaDroyd", state = state, icon = icon) {
         // The window manager's "are you still there?" answered on X11 by every window of the app, the pickers' dialogs
         // too, so a pinging one never greys them out (#502, #504).
