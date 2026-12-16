@@ -48,6 +48,15 @@ object LogoFinder {
     /** Marks this close to the picture's border are its ragged edge, not a logo; logos keep clear of it. */
     private const val BORDER = 2
 
+    /** A logo is at least this share of the biggest mark. */
+    private const val BIG = 0.25f
+
+    /** A logo's middle is within this share of the width and of the height from a corner. */
+    private const val CORNER = 0.25f
+
+    /** Lettering this close to a logo (share of the width) is part of it. */
+    private const val NEAR = 0.05f
+
     /** The fewest pixels a mark has, per million pixels of the picture. */
     private const val SPECK_PER_MILLION = 150
 
@@ -82,10 +91,9 @@ object LogoFinder {
         }
         val needed = (used.size * PERSISTENT).toInt()
         var mask = BooleanArray(w * h) { counts[it] >= needed }
-        val edges = grow(mask, w, h, GROW)
-        val marks = kept(holesFilled(edges, w, h), w, h)
+        val marks = kept(holesFilled(grow(mask, w, h, GROW), w, h), w, h)
         if (!marks.any { it }) return null
-        return LogoMap(w, h, boxes(marks, w, h), marks, BooleanArray(w * h) { marks[it] && edges[it] }).learned(usable)
+        return LogoMap(w, h, boxes(marks, w, h)).learned(usable)
     }
 
     /**
@@ -205,9 +213,20 @@ object LogoFinder {
         return BooleanArray(w * h) { !outside[it] }
     }
 
-    /** The marks of [mask] that can be a logo: big enough, not too long, near the picture's edges. */
+    /** A mark: its pixels and the box round them. */
+    private class Mark(val pixels: List<Int>, val left: Int, val top: Int, val right: Int, val bottom: Int) {
+        /** How far apart the boxes of this and [other] are, in pixels (0: touching or overlapping). */
+        fun gap(other: Mark): Int = maxOf(other.left - right, left - other.right, other.top - bottom, top - other.bottom, 0)
+    }
+
+    /**
+     * The marks of [mask] that can be a logo: big enough, not too long, clear of the picture's border; then of those
+     * the big ones ([BIG] of the biggest or more) in a corner — a quarter of the width and of the height ([CORNER]) —
+     * and whatever lies close to one of them ([NEAR] of the width): the lettering under a logo. Small marks out on
+     * their own are what a still scene leaves.
+     */
     private fun kept(mask: BooleanArray, w: Int, h: Int): BooleanArray {
-        val out = BooleanArray(w * h)
+        val candidates = ArrayList<Mark>()
         val seen = BooleanArray(w * h)
         val speck = maxOf(8, (w.toLong() * h * SPECK_PER_MILLION / 1_000_000).toInt())
         for (start in mask.indices) {
@@ -247,9 +266,19 @@ object LogoFinder {
             val nearEdge = cx < BAND || cx > 1 - BAND || cy < BAND || cy > 1 - BAND
             val onBorder = left <= BORDER || top <= BORDER || right >= w - 1 - BORDER || bottom >= h - 1 - BORDER
             if (pixels.size >= speck && spanW <= w * MOST_SPAN && spanH <= h * MOST_SPAN && nearEdge && !onBorder) {
-                for (p in pixels) out[p] = true
+                candidates += Mark(pixels, left, top, right, bottom)
             }
         }
+        val out = BooleanArray(w * h)
+        val biggest = candidates.maxOfOrNull { it.pixels.size } ?: return out
+        fun inCorner(m: Mark): Boolean {
+            val cx = (m.left + m.right) / 2f / w
+            val cy = (m.top + m.bottom) / 2f / h
+            return (cx < CORNER || cx > 1 - CORNER) && (cy < CORNER || cy > 1 - CORNER)
+        }
+        val logos = candidates.filter { it.pixels.size >= biggest * BIG && inCorner(it) }
+        val near = (w * NEAR).toInt()
+        for (m in candidates) if (m in logos || logos.any { it.gap(m) <= near }) for (p in m.pixels) out[p] = true
         return out
     }
 }
@@ -264,66 +293,64 @@ class LogoTrack(private val parts: List<Pair<Long, LogoMap?>>) {
 }
 
 /**
- * A logo found ([LogoFinder]): which pixels of a [width] × [height] picture it may cover ([mask]) and, once
- * [learned] from frames, how much each pixel of it is the logo's ([alpha]: 0 clear, 1 opaque) and what the logo adds
- * there ([added], per colour) — a frame there is (1 − alpha) × the picture + added. [fill] takes the logo out: the
- * picture around it grown inwards first (each of its pixels, nearest the edge first, the mean of its eight neighbours
- * already known, the four beside it twice as much as the corners) — what is left along the logo's outline ([edges]),
- * where its soft, compressed edge would come back as a ghost; then, inside the outline where the logo is see-through,
- * the picture under it recovered — (frame − added) / (1 − alpha) — fully up to [ALPHA_RECOVERED], fading into what was grown in by
- * [ALPHA_OPAQUE]; a pixel the logo hardly covers ([ALPHA_CLEAR]) is kept as it is.
+ * A logo found ([LogoFinder]): which pixels of a [width] × [height] picture it may cover ([mask], the box round each
+ * mark) and, once learned ([learner]), how it lies over the picture — at each pixel and in each of red, green and blue
+ * how much of the picture comes through ([through]: 1 clear, 0 opaque) and what the logo adds ([added]): a frame there
+ * is through × the picture + added. [fill] takes it out by subtracting it — (frame − added) / through, the picture's
+ * own detail and edges back — in full where enough comes through ([COLOURED] or more); where less, the subtraction
+ * lifts the compression's noise with it, colour worst, so down to [RECOVERED] only its brightness is taken, on the
+ * colour of the picture around grown in (each pixel, nearest the edge first, the weighted mean of its known
+ * neighbours, then evened out), and down to [OPAQUE] that fades into the grown-in picture, all that is left where the
+ * logo is opaque.
  *
- * Learning: for each pixel, over the frames, how much it changes against how much what the picture around would have
- * put there (the grown-in value) changes — the ratio of the spreads is 1 − alpha, where the two go along; then what is
- * left of the mean is what the logo adds. The colours share their alpha; near-clear ([SNAP_CLEAR]) and near-opaque
- * ([SNAP_OPAQUE]) are taken as clear and opaque — but where the logo's outline was seen ([marks]) a pixel is never
- * clear, however faint. Where the frames hardly differ there, nothing can be told: the pixel is taken as opaque.
+ * Learning, over the frames of a stretch of film (all of them, for the figures to hold): at each pixel of the box and a
+ * ring round it, the mean and the spread of each colour. The picture behind the logo changes as much as the picture
+ * just beside it, over many frames, so the spread outside — grown inwards the same way — stands for the spread behind;
+ * through is the ratio of the two spreads — each pixel's spread less the compression's noise, what the least changing
+ * of the box's pixels ([NOISE_SHARE]) change by, at most [MOST_NOISE] of the picture's own — and what is left of
+ * the mean is what the logo adds. A pixel letting nearly all through ([CLEAR]) is taken as untouched.
+ *
+ * Sourcing: rung 4 — a logo as an alpha matte over the picture, measured from its statistics over many frames, is how
+ * logo-removal filters describe their analysis (VirtualDub's and AviSynth's DeLogo); no code taken.
  */
-class LogoMap(
-    val width: Int,
-    val height: Int,
-    val mask: BooleanArray,
-    private val marks: BooleanArray = mask,
-    private val edges: BooleanArray = marks,
-) {
-    /** How much each pixel is the logo's; all opaque until [learned]. */
-    var alpha: FloatArray = FloatArray(mask.size) { if (mask[it]) 1f else 0f }
+class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
+    /** How much of the picture comes through at each pixel, red, green and blue in turn; all clear until learned. */
+    var through: FloatArray = FloatArray(mask.size * 3) { 1f }
         private set
 
     /** What the logo adds at each pixel, red, green and blue in turn. */
     var added: FloatArray = FloatArray(mask.size * 3)
         private set
 
-    /** The pixels painted: the whole box until [learned], then what the logo covers. */
+    /** The pixels painted from around: the whole box until learned, then where too little comes through. */
     private var painted: BooleanArray = mask
 
-    /** The box's pixels in the order they are gone through. */
+    /** The box's pixels, layer by layer from the picture round them. */
     private val order: IntArray = orderOf(mask)
 
-    /** The painted pixels in the order they are filled: nearest the picture first. */
+    /** The painted pixels in the order they are filled. */
     private var paintOrder: IntArray = order
 
     /** [unknown]'s pixels layer by layer from the known picture round them. */
     private fun orderOf(unknown: BooleanArray): IntArray {
-        val mask = unknown
-        val known = BooleanArray(mask.size) { !mask[it] }
-        val queued = BooleanArray(mask.size)
+        val known = BooleanArray(unknown.size) { !unknown[it] }
+        val queued = BooleanArray(unknown.size)
         val out = ArrayList<Int>()
-        var layer = mask.indices.filter { p -> mask[p] && neighbours(p).any { known[it] } }
+        var layer = unknown.indices.filter { p -> unknown[p] && neighbours(p).any { known[it] } }
         layer.forEach { queued[it] = true }
         while (layer.isNotEmpty()) {
             out += layer
             layer.forEach { known[it] = true }
             val next = ArrayList<Int>()
             for (p in layer) for (n in neighbours(p)) {
-                if (mask[n] && !queued[n]) {
+                if (unknown[n] && !queued[n]) {
                     queued[n] = true
                     next += n
                 }
             }
             layer = next
         }
-        // A logo filling a whole picture's border cannot be reached: left as it is.
+        // A box filling a whole picture's border cannot be reached: left as it is.
         return out.toIntArray()
     }
 
@@ -340,108 +367,215 @@ class LogoMap(
         return out
     }
 
-    /** How many pixels the logo covers. */
-    val pixels: Int get() = mask.count { it }
+    /** A learner for this logo: [Learner.add] a stretch of film's frames, then [Learner.finish]. */
+    fun learner(): Learner = Learner()
 
-    /** This map with [alpha] and [added] measured on [frames] (of its size). */
-    fun learned(frames: List<PrepareFrame>): LogoMap {
-        val usable = frames.filter { it.width == width && it.height == height }
-        if (usable.size < 2) return this
-        val n = usable.size.toDouble()
-        val grown = usable.map { grow(it, even = false) }
-        val a = FloatArray(mask.size)
-        val add = FloatArray(mask.size * 3)
-        for (p in order) {
-            var varVSum = 0.0
-            var varBSum = 0.0
-            var covSum = 0.0
-            val meanV = DoubleArray(3)
-            val meanB = DoubleArray(3)
-            for (k in 0 until 3) {
-                var sv = 0.0
-                var sb = 0.0
-                for (f in usable.indices) {
-                    sv += usable[f].rgba[p * 4 + k].toInt() and 255
-                    sb += grown[f][p * 4 + k].toInt() and 255
-                }
-                meanV[k] = sv / n
-                meanB[k] = sb / n
-                var cov = 0.0
-                var varB = 0.0
-                var varV = 0.0
-                for (f in usable.indices) {
-                    val db = (grown[f][p * 4 + k].toInt() and 255) - meanB[k]
-                    val dv = (usable[f].rgba[p * 4 + k].toInt() and 255) - meanV[k]
-                    cov += dv * db
-                    varB += db * db
-                    varV += dv * dv
-                }
-                if (varB / n >= MIN_VARIANCE) {
-                    varVSum += varV
-                    varBSum += varB
-                    covSum += cov
+    /** This map learned from [frames]. */
+    fun learned(frames: List<PrepareFrame>): LogoMap = learner().also { l -> frames.forEach { l.add(it) } }.finish()
+
+    /** The figures of the box and a ring round it, gathered frame by frame. */
+    inner class Learner internal constructor() {
+        private val region: IntArray = run {
+            val near = BooleanArray(mask.size)
+            for (p in mask.indices) if (mask[p]) {
+                val x = p % width
+                val y = p / width
+                for (dy in -RING..RING) for (dx in -RING..RING) {
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx in 0 until width && ny in 0 until height) near[ny * width + nx] = true
                 }
             }
-            // How much of the picture's own change comes through: the ratio of the spreads, where it goes along.
-            val through = if (varBSum > 0 && covSum > 0) sqrt(varVSum / varBSum).coerceIn(0.0, 1.0) else 0.0
-            a[p] = (1 - through).toFloat()
+            near.indices.filter { near[it] }.toIntArray()
         }
-        // Near-clear and near-opaque taken as they are: what is left between is noise more than see-through. Where the
-        // logo's outline was seen (its marks) it is never clear, however faint.
-        val smooth = FloatArray(mask.size) {
-            when (val m = a[it]) {
-                in 0f..SNAP_CLEAR -> if (marks[it]) m else 0f
-                in SNAP_OPAQUE..1f -> 1f
-                else -> m
-            }
-        }
-        for (p in order) {
-            val through = 1 - smooth[p]
-            for (k in 0 until 3) {
-                var sv = 0.0
-                var sb = 0.0
-                for (f in usable.indices) {
-                    sv += usable[f].rgba[p * 4 + k].toInt() and 255
-                    sb += grown[f][p * 4 + k].toInt() and 255
+        private val sum = DoubleArray(region.size * 3)
+        private val squares = DoubleArray(region.size * 3)
+        private var count = 0
+
+        /** [frame] counted (one of another size is not). */
+        fun add(frame: PrepareFrame) {
+            if (frame.width != width || frame.height != height) return
+            val c = frame.rgba
+            for (r in region.indices) {
+                val i = region[r] * 4
+                for (k in 0 until 3) {
+                    val v = (c[i + k].toInt() and 255).toDouble()
+                    sum[r * 3 + k] += v
+                    squares[r * 3 + k] += v * v
                 }
-                add[p * 3 + k] = ((sv - through * sb) / n).toFloat()
             }
+            count++
         }
-        alpha = smooth
-        added = add
-        // Only what the logo covers is painted; the clear rest of its box is picture to paint from.
-        painted = BooleanArray(mask.size) { mask[it] && (marks[it] || smooth[it] >= ALPHA_CLEAR) }
-        paintOrder = orderOf(painted)
-        return this
+
+        /** The map, learned from the frames counted. */
+        fun finish(): LogoMap {
+            if (count < 2) return this@LogoMap
+            val n = count.toDouble()
+            val mean = DoubleArray(mask.size * 3)
+            val spread = DoubleArray(mask.size * 3)
+            for (r in region.indices) for (k in 0 until 3) {
+                val m = sum[r * 3 + k] / n
+                mean[region[r] * 3 + k] = m
+                spread[region[r] * 3 + k] = (squares[r * 3 + k] / n - m * m).coerceAtLeast(0.0)
+            }
+            // The picture's mean and spread behind the box, grown in from round it.
+            val behindMean = mean.copyOf()
+            val behindSpread = spread.copyOf()
+            val known = BooleanArray(mask.size) { !mask[it] }
+            for (p in order) {
+                val x = p % width
+                val y = p / width
+                var weight = 0.0
+                val m = DoubleArray(3)
+                val s = DoubleArray(3)
+                for (dy in -1..1) for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx !in 0 until width || ny !in 0 until height) continue
+                    val q = ny * width + nx
+                    if (!known[q]) continue
+                    val wq = if (dx == 0 || dy == 0) 2.0 else 1.0
+                    for (k in 0 until 3) {
+                        m[k] += wq * behindMean[q * 3 + k]
+                        s[k] += wq * behindSpread[q * 3 + k]
+                    }
+                    weight += wq
+                }
+                if (weight > 0) for (k in 0 until 3) {
+                    behindMean[p * 3 + k] = m[k] / weight
+                    behindSpread[p * 3 + k] = s[k] / weight
+                }
+                known[p] = true
+            }
+            // The compression's noise changes even an opaque logo's pixels: taken as what its most opaque pixels
+            // change by, and taken off every pixel's spread before it is compared with the picture's.
+            // A logo without an opaque core has none to tell it by: never more than a small share of the picture's own.
+            val noise = DoubleArray(3) { k ->
+                val spreads = order.map { spread[it * 3 + k] }.sorted()
+                val behind = order.map { behindSpread[it * 3 + k] }.sorted()
+                if (spreads.isEmpty()) {
+                    0.0
+                } else {
+                    minOf(spreads[(spreads.size * NOISE_SHARE).toInt()], behind[behind.size / 2] * MOST_NOISE)
+                }
+            }
+            for (p in order) for (k in 0 until 3) {
+                spread[p * 3 + k] = (spread[p * 3 + k] - noise[k]).coerceAtLeast(0.0)
+            }
+            val t = FloatArray(mask.size * 3) { 1f }
+            val a = FloatArray(mask.size * 3)
+            for (p in order) {
+                // Shared across the colours where one alone changes too little behind to tell.
+                var allV = 0.0
+                var allB = 0.0
+                for (k in 0 until 3) {
+                    allV += spread[p * 3 + k]
+                    allB += behindSpread[p * 3 + k]
+                }
+                val shared = if (allB > 3 * MIN_VARIANCE) sqrt(allV / allB).coerceIn(0.0, 1.0) else 0.0
+                var clear = true
+                for (k in 0 until 3) {
+                    val b = behindSpread[p * 3 + k]
+                    val tk = if (b >= MIN_VARIANCE) sqrt(spread[p * 3 + k] / b).coerceIn(0.0, 1.0) else shared
+                    t[p * 3 + k] = tk.toFloat()
+                    if (tk < CLEAR) clear = false
+                }
+                for (k in 0 until 3) {
+                    if (clear) {
+                        t[p * 3 + k] = 1f
+                        a[p * 3 + k] = 0f
+                    } else {
+                        a[p * 3 + k] = (mean[p * 3 + k] - t[p * 3 + k] * behindMean[p * 3 + k]).toFloat()
+                    }
+                }
+            }
+            through = t
+            added = a
+            // Along the logo's own hard edges the compression rings, and the figures there do not hold: painted.
+            fun hardEdge(p: Int): Boolean {
+                val x = p % width
+                val y = p / width
+                for ((dx, dy) in SIDES) {
+                    val nx = x + dx
+                    val ny = y + dy
+                    if (nx !in 0 until width || ny !in 0 until height) continue
+                    val q = ny * width + nx
+                    for (k in 0 until 3) if (abs(a[p * 3 + k] - a[q * 3 + k]) >= HARD_EDGE) return true
+                }
+                return false
+            }
+            val hard = BooleanArray(mask.size) { mask[it] && hardEdge(it) }
+            painted = BooleanArray(mask.size) { p ->
+                mask[p] && ((0 until 3).any { t[p * 3 + it] < COLOURED } || neighbours(p).any { hard[it] } || hard[p])
+            }
+            paintOrder = orderOf(painted)
+            return this@LogoMap
+        }
     }
 
     /** [frame] with the logo taken out; a frame of another size is handed back as it is. */
     fun fill(frame: PrepareFrame): PrepareFrame {
         if (frame.width != width || frame.height != height) return frame
-        val out = grow(frame)
+        // The pixels letting enough through recovered first, so what is grown in from them is the picture, not the logo.
+        val base = frame.rgba.copyOf()
         for (p in order) {
-            val a = alpha[p]
-            // Along the logo's outline its soft, compressed edge would come back as a ghost: painted over.
-            if (edges[p]) continue
-            if (!painted[p]) {
-                for (k in 0 until 3) out[p * 4 + k] = frame.rgba[p * 4 + k]
-                continue
+            if (painted[p]) continue
+            for (k in 0 until 3) {
+                val t = through[p * 3 + k]
+                if (t >= 1f) continue
+                val v = frame.rgba[p * 4 + k].toInt() and 255
+                base[p * 4 + k] = (((v - added[p * 3 + k]) / t).coerceIn(0f, 255f) + 0.5f).toInt().toByte()
             }
-            val share = ((ALPHA_OPAQUE - a) / (ALPHA_OPAQUE - ALPHA_RECOVERED)).coerceIn(0f, 1f)
-            if (share <= 0f) continue
+        }
+        val out = grow(base)
+        val recovered = FloatArray(3)
+        val grownIn = FloatArray(3)
+        for (p in paintOrder) {
+            var least = 1f
+            for (k in 0 until 3) least = minOf(least, through[p * 3 + k])
+            if (least <= OPAQUE) continue
             for (k in 0 until 3) {
                 val v = frame.rgba[p * 4 + k].toInt() and 255
-                val recovered = ((v - added[p * 3 + k]) / (1 - a)).coerceIn(0f, 255f)
-                val grownIn = out[p * 4 + k].toInt() and 255
-                out[p * 4 + k] = (recovered * share + grownIn * (1 - share) + 0.5f).toInt().coerceIn(0, 255).toByte()
+                recovered[k] = ((v - added[p * 3 + k]) / through[p * 3 + k].coerceAtLeast(OPAQUE)).coerceIn(0f, 255f)
+                grownIn[k] = (out[p * 4 + k].toInt() and 255).toFloat()
+            }
+            // Little coming through, the subtraction lifts the noise with it, colour worst (it is kept at half the
+            // resolution): there only the brightness is taken from it, the colour from around.
+            val lift = smooth(least, OPAQUE, RECOVERED) * (luma(recovered) - luma(grownIn))
+            val colour = smooth(least, RECOVERED, COLOURED)
+            for (k in 0 until 3) {
+                val v = (grownIn[k] + lift) * (1 - colour) + recovered[k] * colour
+                out[p * 4 + k] = (v + 0.5f).toInt().coerceIn(0, 255).toByte()
+            }
+        }
+        // Single pixels the subtraction threw off: each painted one the median of its neighbourhood.
+        val before = out.copyOf()
+        val near = IntArray(9)
+        for (p in paintOrder) {
+            val x = p % width
+            val y = p / width
+            if (x == 0 || y == 0 || x == width - 1 || y == height - 1) continue
+            for (k in 0 until 3) {
+                var c = 0
+                for (dy in -1..1) for (dx in -1..1) near[c++] = before[((y + dy) * width + x + dx) * 4 + k].toInt() and 255
+                near.sort()
+                out[p * 4 + k] = near[4].toByte()
             }
         }
         return PrepareFrame(frame.timeUs, width, height, out, frame.topFieldFirst)
     }
 
-    /** [frame]'s RGBA with the logo's pixels grown in from around them, then evened out where [even]. */
-    private fun grow(frame: PrepareFrame, even: Boolean = true): ByteArray {
-        val out = frame.rgba.copyOf()
+    private fun smooth(x: Float, from: Float, to: Float): Float {
+        val t = ((x - from) / (to - from)).coerceIn(0f, 1f)
+        return t * t * (3 - 2 * t)
+    }
+
+    private fun luma(c: FloatArray) = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]
+
+    /** [rgba] (taken over) with the painted pixels grown in from around them, then evened out. */
+    private fun grow(rgba: ByteArray): ByteArray {
+        val out = rgba
         val known = BooleanArray(mask.size) { !painted[it] }
         for (p in paintOrder) {
             val x = p % width
@@ -470,9 +604,9 @@ class LogoMap(
             }
             known[p] = true
         }
-        // Then evened out — each the mean of the four beside it, over and over — so the colours round the logo meet
-        // smoothly instead of running in as streaks.
-        if (even) repeat(SMOOTHING) {
+        // Evened out — each the mean of the four beside it, over and over — so the colours round meet smoothly instead
+        // of running in as streaks.
+        repeat(SMOOTHING) {
             for (p in paintOrder) {
                 val x = p % width
                 val y = p / width
@@ -491,22 +625,33 @@ class LogoMap(
         /** How often the painted pixels are evened out. */
         const val SMOOTHING = 40
 
-        /** Under this alpha the logo hardly covers a pixel: kept as it is. */
-        const val ALPHA_CLEAR = 0.15f
+        /** Letting this much through or more, a pixel's picture is recovered in full, colour and all… */
+        const val COLOURED = 0.5f
 
-        /** Up to this alpha the picture under the logo is recovered in full. */
-        const val ALPHA_RECOVERED = 0.7f
+        /** …this much or more, its brightness in full, its colour from around… */
+        const val RECOVERED = 0.25f
 
-        /** From this alpha the logo is opaque: only what was grown in is left. */
-        const val ALPHA_OPAQUE = 0.9f
+        /** …and this little or less, it is painted from around. */
+        const val OPAQUE = 0.08f
 
-        /** A pixel measured at most this see-through is taken as clear… */
-        const val SNAP_CLEAR = 0.3f
+        /** A step in what the logo adds this big, between neighbours, is its hard edge. */
+        const val HARD_EDGE = 25f
 
-        /** …and at least this as opaque. */
-        const val SNAP_OPAQUE = 0.8f
+        private val SIDES = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
 
-        /** The least variance (in steps²) of what is around a pixel over the frames for its alpha to be told. */
+        /** Letting this much through in every colour, a pixel is taken as untouched. */
+        const val CLEAR = 0.92
+
+        /** The share of the box's pixels, the least changing, whose change is the compression's noise alone. */
+        const val NOISE_SHARE = 0.03
+
+        /** The most the noise is taken as: this share of the picture's own spread. */
+        const val MOST_NOISE = 0.02
+
+        /** How far round the box the picture is measured, in pixels. */
+        const val RING = 3
+
+        /** The least spread (variance, in steps²) behind a pixel for how much comes through to be told. */
         const val MIN_VARIANCE = 25.0
     }
 }

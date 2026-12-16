@@ -145,38 +145,68 @@ class LogoFinderTest {
         return worst
     }
 
-    /** A half-transparent white plate in the corner over [scene]'s picture (with its texture). */
-    private fun plated(seed: Int, logo: Boolean = true): PrepareFrame {
+    /** A see-through plate of [colour] ([alpha] of it) in the corner over [scene]'s picture with its texture. */
+    private fun plated(
+        seed: Int,
+        logo: Boolean = true,
+        colour: IntArray = intArrayOf(255, 255, 255),
+        alpha: Float = 0.5f,
+    ): PrepareFrame {
         val f = scene(seed, logo = false, texture = true)
         if (!logo) return f
         val rgba = f.rgba.copyOf()
         for (y in 8..32) for (x in 8..46) for (k in 0 until 3) {
             val i = (y * w + x) * 4 + k
-            rgba[i] = (((rgba[i].toInt() and 255) + 255) / 2).toByte()
+            rgba[i] = ((rgba[i].toInt() and 255) * (1 - alpha) + colour[k] * alpha + 0.5f).toInt().toByte()
         }
         return PrepareFrame(f.timeUs, w, h, rgba)
     }
 
-    @Test
-    fun `under a half-transparent plate the picture is recovered, its fine pattern too`() {
-        val map = LogoFinder.find(List(60) { plated(it) })!!
-        val clean = plated(61, logo = false)
-        val filled = map.fill(plated(61))
-        val painted = LogoMap(map.width, map.height, map.mask).fill(plated(61))
-        // Inside the plate, clear of its outline: painting over loses the pattern, recovering keeps it.
-        fun mean(f: PrepareFrame): Double {
-            var sum = 0.0
-            var n = 0
-            for (y in 14..26) for (x in 14..40) for (k in 0 until 3) {
-                val i = (y * w + x) * 4 + k
-                sum += abs((f.rgba[i].toInt() and 255) - (clean.rgba[i].toInt() and 255))
-                n++
-            }
-            return sum / n
+    /** The mean difference between [a] and [b] over the plate, edges included. */
+    private fun plateError(a: PrepareFrame, b: PrepareFrame): Double {
+        var sum = 0.0
+        var n = 0
+        for (y in 8..32) for (x in 8..46) for (k in 0 until 3) {
+            val i = (y * w + x) * 4 + k
+            sum += abs((a.rgba[i].toInt() and 255) - (b.rgba[i].toInt() and 255))
+            n++
         }
-        // Painted: about 12.5 steps off (the pattern's 24, half the time); recovered: about 3.7.
-        assertTrue("recovered ${mean(filled)}", mean(filled) <= 4.5)
-        assertTrue("painted ${mean(painted)}", mean(painted) >= 3 * mean(filled))
+        return sum / n
+    }
+
+    @Test
+    fun `under a see-through plate the picture is recovered, its fine pattern and the plate's edges too`() {
+        val map = LogoFinder.find(List(300) { plated(it) })!!
+        val clean = plated(301, logo = false)
+        val painted = LogoMap(map.width, map.height, map.mask).fill(plated(301))
+        // Painting over loses the pattern (about 12 steps off); subtracting the plate gives it back.
+        assertTrue("painted ${plateError(painted, clean)}", plateError(painted, clean) > 8)
+        assertTrue("recovered ${plateError(map.fill(plated(301)), clean)}", plateError(map.fill(plated(301)), clean) <= 2.5)
+    }
+
+    @Test
+    fun `a coloured see-through logo is measured in each colour and subtracted`() {
+        val red = intArrayOf(230, 20, 20)
+        val map = LogoFinder.find(List(300) { plated(it, colour = red, alpha = 0.4f) })!!
+        val p = (20 * w + 25) * 3
+        for (k in 0 until 3) assertEquals(0.6f, map.through[p + k], 0.08f)
+        assertEquals(0.4f * 230, map.added[p], 12f)
+        val clean = plated(301, logo = false)
+        val recovered = map.fill(plated(301, colour = red, alpha = 0.4f))
+        assertTrue("recovered ${plateError(recovered, clean)}", plateError(recovered, clean) <= 2.5)
+    }
+
+    @Test
+    fun `a small mark out on its own is no logo, even where it never moves`() {
+        val frames = List(60) { i ->
+            val f = scene(i)
+            val rgba = f.rgba.copyOf()
+            for (y in 55..62) for (x in 24..31) for (k in 0 until 3) rgba[(y * w + x) * 4 + k] = -1
+            PrepareFrame(f.timeUs, w, h, rgba)
+        }
+        val map = LogoFinder.find(frames)!!
+        assertTrue(map.mask[9 * w + 15])
+        for (y in 50..67) for (x in 20..36) assertTrue("($x, $y)", !map.mask[y * w + x])
     }
 
     @Test
@@ -191,14 +221,14 @@ class LogoFinderTest {
     }
 
     @Test
-    fun `a logo that moves halfway through is found where it is in each part of the film`() {
-        val frames = List(120) { scene(it, dx = if (it < 60) 0 else 90) }
+    fun `a logo that moves to the other corner halfway through is found where it is in each part`() {
+        val frames = List(120) { scene(it, dx = if (it < 60) 0 else 130) }
         val track = LogoFinder.track(frames)
         val early = track.at(10 * 1_000_000L)!!
         val late = track.at(110 * 1_000_000L)!!
         assertTrue(early.mask[9 * w + 15])
-        assertTrue(!early.mask[9 * w + 105])
-        assertTrue(late.mask[9 * w + 105])
+        assertTrue(!early.mask[9 * w + 145])
+        assertTrue(late.mask[9 * w + 145])
         assertTrue(!late.mask[9 * w + 15])
     }
 
