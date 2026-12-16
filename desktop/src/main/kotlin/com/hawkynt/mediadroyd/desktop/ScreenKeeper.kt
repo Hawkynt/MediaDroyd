@@ -33,6 +33,15 @@ interface ScreenKeeper : AutoCloseable {
                 else -> Nothing
             }
         }
+
+        /**
+         * The command that holds logind's lock on [what] for as long as the process [pid] lives: `tail --pid` ends
+         * when it is gone, however it ended — closed, crashed or killed —, and the lock with it.
+         */
+        fun holdCommand(what: String, pid: Long): List<String> = listOf(
+            "systemd-inhibit", "--what=$what", "--who=MediaDroyd", "--why=Playing a video", "--mode=block",
+            "tail", "--pid=$pid", "-f", "/dev/null",
+        )
     }
 
     private object Nothing : ScreenKeeper {
@@ -55,10 +64,7 @@ interface ScreenKeeper : AutoCloseable {
         @Volatile private var holder: Process? = null
 
         private fun hold(what: String): Process? = runCatching {
-            ProcessBuilder(
-                "systemd-inhibit", "--what=$what", "--who=MediaDroyd", "--why=Playing a video", "--mode=block",
-                "sleep", "infinity",
-            ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+            ProcessBuilder(holdCommand(what, ProcessHandle.current().pid())).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
         }.getOrNull()
 
         // Taking a lock waits to see it was not refused: on a thread of its own, never the window's, in call order.

@@ -115,6 +115,8 @@ fun main(args: Array<String>) = application {
             ?.use { androidx.compose.ui.graphics.painter.BitmapPainter(androidx.compose.ui.res.loadImageBitmap(it)) }
     }
     val close = {
+        // Whatever below or in the windows' disposal fails or hangs, the app still ends.
+        ClosingDeadline.start()
         describe(state)?.let { store.window = it }
         mediaKeys.close()
         refreshMatcher?.restore()
