@@ -66,6 +66,8 @@ fun PictureSliders(
      * choice for one video or folder, not a household default.
      */
     colorizers: List<PictureAdjustment.Colorize> = listOf(PictureAdjustment.Colorize.OFF),
+    /** Offer the station logo found by itself (LogoMask's Auto). */
+    logoAuto: Boolean = false,
     /** Which upscalers offer their networks' models and eight-way run: the enlargers on ncnn by default. */
     neuralModels: (PictureAdjustment.Upscaler) -> Boolean = { it.isEnlarger },
 ) {
@@ -474,7 +476,7 @@ fun PictureSliders(
             }
             colouring.Below(picture.colorize.description)
         }
-        if (logo) LogoRow(picture) { onChange(it); onDone() }
+        if (logo) LogoRow(picture, logoAuto) { onChange(it); onDone() }
         if (stereo) {
             Text("3D as 2D: one eye", fontSize = 16.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -499,13 +501,13 @@ fun PictureSliders(
 }
 
 /**
- * A station logo hidden: in which corner (or none), how large, and how — for the whole show, see LogoMask. [take] gets
- * every change, chosen or let go.
+ * A station logo hidden: found by itself ([auto], where offered), or in which corner (or none), how large, and how — for
+ * the whole show, see LogoMask. [take] gets every change, chosen or let go.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LogoRow(picture: PictureAdjustment, take: (PictureAdjustment) -> Unit) {
-    val logo = picture.logo
+private fun LogoRow(picture: PictureAdjustment, auto: Boolean, take: (PictureAdjustment) -> Unit) {
+    val logo = picture.logo?.takeIf { auto || it.mode.hidesRectangle }
     Text("Station logo", fontSize = 16.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(
@@ -513,11 +515,19 @@ private fun LogoRow(picture: PictureAdjustment, take: (PictureAdjustment) -> Uni
             onClick = { take(picture.copy(logo = null)) },
             label = { Text("Off", fontSize = 15.sp) },
         )
+        if (auto) {
+            FilterChip(
+                selected = logo?.mode == LogoMask.Mode.AUTO,
+                onClick = { take(picture.copy(logo = LogoMask(LogoMask.Corner.TOP_LEFT, 0.15f, LogoMask.Mode.AUTO))) },
+                label = { Text(LogoMask.Mode.AUTO.label, fontSize = 15.sp) },
+            )
+        }
         LogoMask.Corner.entries.forEach { corner ->
             FilterChip(
-                selected = logo?.corner == corner,
+                selected = logo?.corner == corner && logo.mode.hidesRectangle,
                 onClick = {
-                    val chosen = logo?.copy(corner = corner) ?: LogoMask(corner, 0.15f, LogoMask.Mode.BLUR)
+                    val chosen = logo?.takeIf { it.mode.hidesRectangle }?.copy(corner = corner)
+                        ?: LogoMask(corner, 0.15f, LogoMask.Mode.BLUR)
                     take(picture.copy(logo = chosen))
                 },
                 label = { Text(corner.label, fontSize = 15.sp) },
@@ -526,10 +536,19 @@ private fun LogoRow(picture: PictureAdjustment, take: (PictureAdjustment) -> Uni
     }
     if (logo == null) {
         Text(
-            "Pick the corner a station's logo sits in: it is hidden in every video of this show.",
+            if (auto) {
+                "Auto finds a station's logo by itself and takes it out; or pick the corner it sits in. Either way " +
+                    "for every video of this show."
+            } else {
+                "Pick the corner a station's logo sits in: it is hidden in every video of this show."
+            },
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        return
+    }
+    if (!logo.mode.hidesRectangle) {
+        Text(logo.mode.description, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
     var size by remember(logo) { mutableStateOf(logo.size) }
@@ -544,7 +563,7 @@ private fun LogoRow(picture: PictureAdjustment, take: (PictureAdjustment) -> Uni
         onValueChangeFinished = { take(picture.copy(logo = logo.copy(size = size))) },
     )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        LogoMask.Mode.entries.forEach { mode ->
+        LogoMask.Mode.rectangles.forEach { mode ->
             FilterChip(
                 selected = logo.mode == mode,
                 onClick = { take(picture.copy(logo = logo.copy(mode = mode))) },

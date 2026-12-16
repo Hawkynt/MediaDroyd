@@ -79,6 +79,8 @@ fun GearPanel(
     check: PictureTry = { _, _ -> PictureVerdict(true) },
     /** The colourisers offered for this video (see rememberColorizers). */
     colorizers: List<PictureAdjustment.Colorize> = listOf(PictureAdjustment.Colorize.OFF),
+    /** Whether the station logo's Auto is offered (see PlayerPlatform's logoAuto). */
+    logoAuto: Boolean = false,
     onAudioTrack: () -> Unit,
     onSubtitleTrack: () -> Unit,
     /** Picks a second subtitle track, shown at the top beside the first. */
@@ -149,6 +151,7 @@ fun GearPanel(
                     }
                     GearPage.PICTURE -> PicturePage(
                         fit, onFit, fitHint, picture, onPicture, onPictureDone, onResetPicture, check, colorizers,
+                        logoAuto,
                         neuralModels, folder, pictureFolder, onUseForFolder, onForgetFolder, afterPictureSize,
                         end = pictureEnd,
                     )
@@ -190,6 +193,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.PicturePage(
     onResetPicture: () -> Unit,
     check: PictureTry,
     colorizers: List<PictureAdjustment.Colorize>,
+    logoAuto: Boolean,
     neuralModels: (PictureAdjustment.Upscaler) -> Boolean,
     folder: String,
     pictureFolder: String?,
@@ -254,7 +258,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.PicturePage(
             picture, onChange = onPicture, onDone = onPictureDone, stereo = true, logo = true, colourOffset = true,
             tapeEdges = true, look = true, steady = true,
             check = check,
-            colorizers = colorizers, neuralModels = neuralModels,
+            colorizers = colorizers, logoAuto = logoAuto, neuralModels = neuralModels,
         )
         // The picture for every video in the folder, as one: a folder of VHS rips starting deinterlaced.
         OutlinedButton(onClick = onUseForFolder, modifier = Modifier.padding(top = 8.dp)) {

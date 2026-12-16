@@ -337,6 +337,9 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
     /** For each pixel, which of its four sides ([SIDES]) cross the logo's own edges, a bit each. */
     private var cuts: ByteArray = ByteArray(0)
 
+    /** What the blend changed last time, for the next frame's to start from (see fill's quick). */
+    private var settled: FloatArray = FloatArray(0)
+
     /** For each blended pixel's four sides: the neighbour's pixel (−1: off the picture)… */
     private var neighbourPixel: IntArray = IntArray(0)
 
@@ -521,6 +524,7 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
             // edges (what it adds or lets through steps there) — a step the picture shows there is the logo's.
             val changed = order.filter { p -> (0 until 3).any { t[p * 3 + it] < 1f } }
             blended = changed.toIntArray()
+            settled = FloatArray(0)
             val slot = IntArray(mask.size) { -1 }
             for ((i, p) in changed.withIndex()) slot[p] = i
             neighbourPixel = IntArray(changed.size * 4) { -1 }
@@ -559,8 +563,13 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
         }
     }
 
-    /** [frame] with the logo taken out; a frame of another size is handed back as it is. */
-    fun fill(frame: PrepareFrame): PrepareFrame {
+    /**
+     * [frame] with the logo taken out; a frame of another size is handed back as it is. [quick], for frames shown as
+     * they come: the blend starts from where the last frame's settled and goes over the pixels a few times only
+     * ([QUICK_BLENDING]), the painted ones evened out less ([QUICK_SMOOTHING]) — a film changes little from frame to
+     * frame, so the blend catches up within a few.
+     */
+    fun fill(frame: PrepareFrame, quick: Boolean = false): PrepareFrame {
         if (frame.width != width || frame.height != height) return frame
         // The pixels letting enough through recovered first, so what is grown in from them is the picture, not the logo.
         val base = frame.rgba.copyOf()
@@ -573,7 +582,7 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
                 base[p * 4 + k] = (((v - added[p * 3 + k]) / t).coerceIn(0f, 255f) + 0.5f).toInt().toByte()
             }
         }
-        val out = grow(base)
+        val out = grow(base, if (quick) QUICK_SMOOTHING else SMOOTHING)
         val recovered = FloatArray(3)
         val grownIn = FloatArray(3)
         for (p in paintOrder) {
@@ -608,7 +617,7 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
                 out[p * 4 + k] = near[4].toByte()
             }
         }
-        blend(out)
+        blend(out, quick)
         return PrepareFrame(frame.timeUs, width, height, out, frame.topFieldFirst)
     }
 
@@ -619,14 +628,15 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
      * What the logo leaves where it was measured a little off — its shape, a step along its edges — goes; the level
      * comes from the picture round it.
      */
-    private fun blend(out: ByteArray) {
+    private fun blend(out: ByteArray, quick: Boolean) {
         if (blended.isEmpty()) return
         val count = blended.size
         val guide = FloatArray(count * 3)
         for ((i, p) in blended.withIndex()) {
             for (k in 0 until 3) guide[i * 3 + k] = (out[p * 4 + k].toInt() and 255).toFloat()
         }
-        val value = guide.copyOf()
+        val previous = settled.takeIf { quick && it.size == count * 3 }
+        val value = FloatArray(count * 3) { guide[it] + (previous?.get(it) ?: 0f) }
         // Each pixel's four neighbours: inside (an index into value) or outside (its fixed value), and the step kept.
         val inside = neighbourIndex
         val fixed = FloatArray(count * 4 * 3)
@@ -642,7 +652,7 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
                 steps[(i * 4 + side) * 3 + k] = if (cut) 0f else guide[i * 3 + k] - there
             }
         }
-        repeat(BLENDING) {
+        repeat(if (previous != null) QUICK_BLENDING else BLENDING) {
             for (i in 0 until count) for (k in 0 until 3) {
                 var sum = 0f
                 var n = 0
@@ -661,6 +671,7 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
         for ((i, p) in blended.withIndex()) {
             for (k in 0 until 3) out[p * 4 + k] = (value[i * 3 + k] + 0.5f).toInt().coerceIn(0, 255).toByte()
         }
+        settled = FloatArray(count * 3) { value[it] - guide[it] }
     }
 
     private fun smooth(x: Float, from: Float, to: Float): Float {
@@ -670,8 +681,8 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
 
     private fun luma(c: FloatArray) = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]
 
-    /** [rgba] (taken over) with the painted pixels grown in from around them, then evened out. */
-    private fun grow(rgba: ByteArray): ByteArray {
+    /** [rgba] (taken over) with the painted pixels grown in from around them, then evened out [rounds] times. */
+    private fun grow(rgba: ByteArray, rounds: Int): ByteArray {
         val out = rgba
         val known = BooleanArray(mask.size) { !painted[it] }
         for (p in paintOrder) {
@@ -703,7 +714,7 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
         }
         // Evened out — each the mean of the four beside it, over and over — so the colours round meet smoothly instead
         // of running in as streaks.
-        repeat(SMOOTHING) {
+        repeat(rounds) {
             for (p in paintOrder) {
                 val x = p % width
                 val y = p / width
@@ -741,6 +752,12 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
 
         /** …and so is one this big in how much it lets through. */
         const val CUT_THROUGH = 0.08f
+
+        /** How often a frame shown as it comes goes over the painted pixels… */
+        const val QUICK_SMOOTHING = 8
+
+        /** …and the blend, starting from the last frame's. */
+        const val QUICK_BLENDING = 10
 
         /** How often the blend goes over the pixels… */
         const val BLENDING = 120

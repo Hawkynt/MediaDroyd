@@ -727,7 +727,7 @@ class GlStage(
         // 1c. Colour for a black-and-white picture, by the network whose test passed (see colored).
         if (a.colorize != PictureAdjustment.Colorize.OFF) source = colored(source)
         // 2. The station logo hidden, then deband, denoise and sharpen at the picture's own size.
-        a.logo?.let { logo ->
+        a.logo?.takeIf { it.mode.hidesRectangle }?.let { logo ->
             val rect = logo.rectangle(w, h)
             if (rect.left + rect.width < w && rect.top + rect.height < h) {
                 source = restoration.logo(source, target("logoMasked", w, h, half = deep), logo, rect) as Target

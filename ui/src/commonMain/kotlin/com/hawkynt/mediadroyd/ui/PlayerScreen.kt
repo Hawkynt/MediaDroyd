@@ -232,6 +232,9 @@ interface PlayerPlatform {
     /** The colourisers offered here. */
     val colorizers: List<PictureAdjustment.Colorize>
 
+    /** Whether a station logo can be found and taken out by itself here (LogoMask's Auto). */
+    val logoAuto: Boolean get() = false
+
     /** Which upscalers offer their networks' models here. */
     val neuralModels: (PictureAdjustment.Upscaler) -> Boolean get() = { it.isEnlarger }
 
@@ -1062,6 +1065,7 @@ private fun Gear(state: PlayerScreenState, platform: PlayerPlatform, modifier: M
         onResetPicture = state::resetPicture,
         check = platform.pictureCheck,
         colorizers = platform.colorizers,
+        logoAuto = platform.logoAuto,
         neuralModels = platform.neuralModels,
         folder = state.folderLabel,
         pictureFolder = state.pictureFolderLabel,

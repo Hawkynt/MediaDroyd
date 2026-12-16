@@ -56,6 +56,12 @@ class DesktopPlaybackEngine(
     private val lock = Object()
 
     @Volatile private var reader: MediaReader? = null
+
+    /**
+     * What every picture goes through as it is decoded, ahead of its showing, before it is queued (the station logo
+     * found by itself, LiveLogoRemoval); null: nothing.
+     */
+    @Volatile var pictureFilter: ((MediaReader.Picture) -> MediaReader.Picture)? = null
     @Volatile private var sink: AudioSink? = null
     @Volatile private var thread: Thread? = null
     @Volatile private var running = false
@@ -353,7 +359,9 @@ class DesktopPlaybackEngine(
                         if (item.ptsMs > pictureMs && pictureMs != Long.MIN_VALUE) pictureGapMs = item.ptsMs - pictureMs
                         pictureMs = item.ptsMs
                         pictureBytes = item.rgba.size
-                        for (picture in if (film) pulldown.add(item) else listOf(item)) {
+                        for (decoded in if (film) pulldown.add(item) else listOf(item)) {
+                            val picture = pictureFilter?.let { runCatching { it(decoded) }.getOrDefault(decoded) }
+                                ?: decoded
                             while (running && pendingSeekMs == null) {
                                 if (pictures.size < picturesAhead(picture.rgba.size)) {
                                     pictures.offerLast(picture)

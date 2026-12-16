@@ -2038,7 +2038,7 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         // Colour for a black-and-white picture after deblocking, as on the desktop, so the filters after it see it.
         if (picture.colorize != PictureAdjustment.Colorize.OFF) source = coloured(picture, source, width, height)
         // A station logo hidden after deblocking, so the filters after it see the picture without it.
-        picture.logo?.let { logo ->
+        picture.logo?.takeIf { it.mode.hidesRectangle }?.let { logo ->
             val rect = logo.rectangle(width, height)
             if (rect.left + rect.width < width && rect.top + rect.height < height) {
                 val masked = frames[LOGO_MASKED].ensure(width, height, deepInput(picture))
