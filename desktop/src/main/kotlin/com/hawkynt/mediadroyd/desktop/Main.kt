@@ -24,6 +24,9 @@ import java.io.File
 /** What the window shows: the library, or the player on a queue of videos. */
 sealed interface Screen {
     data object Library : Screen
+
+    /** The batch converter (BatchScreen). */
+    data object Batch : Screen
     /** [autoAdvance]: the next video starts when one ends (a film's parts always, episodes with binge-watching). */
     data class Player(
         val queue: List<com.hawkynt.mediadroyd.ui.Playable>,
@@ -60,7 +63,8 @@ private fun describe(state: WindowState): String? {
 /**
  * Starts the app; a video file given on the command line (or by the system, opening a file with it) plays at once.
  * `MEDIADROYD_SNAPSHOT=<file.png>` writes the window's own picture to that file after `MEDIADROYD_SNAPSHOT_MS`
- * (default 4000) milliseconds — for documentation and checks, never the rest of the screen.
+ * (default 4000) milliseconds — for documentation and checks, never the rest of the screen; `MEDIADROYD_SHOW=convert`
+ * starts on the batch converter, the files given on the command line listed on it.
  */
 fun main(args: Array<String>) = application {
     val folder = remember { AppFolder.current() }
@@ -91,16 +95,21 @@ fun main(args: Array<String>) = application {
     // The media keys and the system's now-playing panel, for the app's whole life (MPRIS, SMTC).
     val mediaKeys = remember { MediaKeys() }
     val state = remember { windowState(store.window) }
-    val opened = remember { args.firstOrNull()?.let(::File)?.takeIf { it.isFile } }
+    val converting = remember { System.getenv("MEDIADROYD_SHOW") == "convert" }
+    val opened = remember { args.firstOrNull()?.let(::File)?.takeIf { it.isFile && !converting } }
     var screen by remember {
         mutableStateOf(
             opened?.let {
                 val video = com.hawkynt.mediadroyd.ui.Playable(it.nameWithoutExtension, null, it.path, null)
                 Screen.Player(listOf(video), 0)
-            } ?: Screen.Library,
+            } ?: if (converting) Screen.Batch else Screen.Library,
         )
     }
     var library by remember { mutableStateOf<Library?>(null) }
+    // The batch converter's list and thread, kept while the app runs.
+    val batching = remember {
+        DesktopBatching(folder).apply { if (converting) add(args.map(::File).filter { it.isFile }) }
+    }
     val icon = remember {
         Thread.currentThread().contextClassLoader.getResourceAsStream("mediadroyd.png")
             ?.use { androidx.compose.ui.graphics.painter.BitmapPainter(androidx.compose.ui.res.loadImageBitmap(it)) }
@@ -134,7 +143,9 @@ fun main(args: Array<String>) = application {
                     library = library,
                     onLibrary = { library = it },
                     onPlay = { p -> screen = Screen.Player(p.queue, p.startIndex, p.autoAdvance, p.more) },
+                    onConvert = { screen = Screen.Batch },
                 )
+                Screen.Batch -> BatchScreen(batching, onBack = { screen = Screen.Library })
                 is Screen.Player -> {
                     val player = @androidx.compose.runtime.Composable { native: NativePicture? ->
                         DesktopPlayer(

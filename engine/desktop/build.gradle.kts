@@ -64,8 +64,8 @@ tasks.test {
     systemProperty("mediadroyd.chromaprint", rootProject.file("native/build/chromaprint").path)
     // The test discs :core:library's tests unpack (DiscReadTest).
     systemProperty("discFixtures", rootProject.file("core/library/src/test/resources/disc").path)
-    // The native library's tests (NativeNetworksTest, NativeNeuralTest, LibAssTest; LibAssEngineTest with FFmpeg) need
-    // it built for this system first — CMake, a C++ compiler, ncnn's release and libass's sources: `-PnativeLibrary`
+    // The native library's tests (NativeNetworksTest, NativeNeuralTest, NativeBatchTest, LibAssTest; LibAssEngineTest
+    // with FFmpeg) need it built for this system first — CMake, a C++ compiler, ncnn's release and libass's sources: `-PnativeLibrary`
     // builds it and brings the tests in, `./gradlew test` leaves them out. _desktop.yml runs them on Linux and Windows
     // (Linux arm64, which has no FFmpeg natives, the ones without FFmpeg).
     if (providers.gradleProperty("nativeLibrary").isPresent) {
@@ -77,7 +77,7 @@ tasks.test {
         systemProperty("mediadroyd.testModels", layout.buildDirectory.dir("test-models").get().asFile.path)
     } else {
         exclude(
-            "**/NativeNetworksTest*", "**/NativeNeuralTest*", "**/LibAssTest*", "**/LibAssEngineTest*",
+            "**/NativeNetworksTest*", "**/NativeNeuralTest*", "**/NativeBatchTest*", "**/LibAssTest*", "**/LibAssEngineTest*",
             "**/FingerprintTest*", "**/SoundPrintsTest*", "**/PicturePrintsTest*", "**/NativeTextTest*",
             "**/PiperSpeakerTest*", "**/WhisperTest*", "**/TranslatorTest*",
         )
