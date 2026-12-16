@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
@@ -72,7 +73,8 @@ private val ExpandedWidth = 232.dp
  * The left-hand menu the streaming apps share: Movies and TV Shows at the top, the tools below.
  * Expanded it shows labels; collapsed it is an icon rail. The toggle sits where the eye expects
  * it, at the very top. At the bottom the last thing played to resume, or — with [playingCorner] — the spot where what
- * plays now is shown small, [playingCorner] told where that spot lies.
+ * plays now is shown small, [playingCorner] told where that spot lies. With [onConvert] (the desktop's batch
+ * converter) a Convert entry below Files opens it.
  */
 @Composable
 fun Sidebar(
@@ -85,6 +87,7 @@ fun Sidebar(
     modifier: Modifier = Modifier,
     resume: ResumeSpot? = null,
     playingCorner: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
+    onConvert: (() -> Unit)? = null,
 ) {
     val width by animateDpAsState(if (expanded) ExpandedWidth else CollapsedWidth, label = "sidebar-width")
     Column(modifier = modifier.width(width).background(MaterialTheme.colorScheme.surface)) {
@@ -159,6 +162,15 @@ fun Sidebar(
                     selected = current is Screen.Files,
                     onClick = { onNavigate(Screen.Files()) },
                 )
+                if (onConvert != null) {
+                    SidebarItem(
+                        painter = rememberVectorPainter(Icons.Filled.Build),
+                        label = "Convert",
+                        expanded = expanded,
+                        selected = false,
+                        onClick = onConvert,
+                    )
+                }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outline)
 

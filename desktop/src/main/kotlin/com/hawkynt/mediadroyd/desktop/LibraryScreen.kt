@@ -52,7 +52,7 @@ import com.hawkynt.mediadroyd.ui.Screen as Shown
 /**
  * The library: pick a folder once, then the walls both apps share (:ui) — Movies and TV Shows with their home rows,
  * Genres and Years, the Files browser, Search and Filters, beside the sidebar; a title opens its details. The media
- * folder and the network sources are under Settings.
+ * folder and the network sources are under Settings; the sidebar's Convert opens the batch converter ([onConvert]).
  */
 @Composable
 fun LibraryScreen(
@@ -65,6 +65,7 @@ fun LibraryScreen(
     library: Library?,
     onLibrary: (Library) -> Unit,
     onPlay: (com.hawkynt.mediadroyd.ui.Screen.Player) -> Unit,
+    onConvert: () -> Unit = {},
 ) {
     CompositionLocalProvider(
         LocalMediaArt provides art,
@@ -72,7 +73,7 @@ fun LibraryScreen(
         LocalMediaFiles provides files,
         LocalSettingsPlatform provides settings,
     ) {
-        Library(store, places, library, onLibrary, onPlay)
+        Library(store, places, library, onLibrary, onPlay, onConvert)
     }
 }
 
@@ -83,6 +84,7 @@ private fun Library(
     library: Library?,
     onLibrary: (Library) -> Unit,
     onPlay: (com.hawkynt.mediadroyd.ui.Screen.Player) -> Unit,
+    onConvert: () -> Unit,
 ) {
     var folder by remember { mutableStateOf(store.libraryFolder) }
     var scanning by remember { mutableStateOf(false) }
@@ -164,6 +166,7 @@ private fun Library(
                 onChangeFolder = changeFolder,
                 onAddDeviceFolder = { addDeviceFolder(store) { generation++ } },
                 settingsUnlockedAtStart = settingsShown,
+                onConvert = onConvert,
             )
         }
         if (showSources) {

@@ -186,7 +186,8 @@ fun rememberShellState(
  * Years, the Files browser over [roots], Search, Filters and Settings; a title opens its details over all of it, Back
  * returns as [ShellState.back] says. What plays goes to [onPlay]; the app shows the player. Titles whose every file
  * lies on a source among [unreachable] are greyed. The platform's own: [onRefresh] scans again, [onChangeFolder] and
- * [onAddDeviceFolder] pick folders, [playingCorner] is where the phone's small player sits.
+ * [onAddDeviceFolder] pick folders, [playingCorner] is where the phone's small player sits, [onConvert] opens the
+ * desktop's batch converter.
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -204,6 +205,7 @@ fun LibraryShell(
     unreachable: Set<String> = emptySet(),
     playingCorner: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     settingsUnlockedAtStart: Boolean = false,
+    onConvert: (() -> Unit)? = null,
     grids: ShellGrids = ShellGrids(
         rememberLazyGridState(), rememberLazyGridState(), rememberLazyGridState(), rememberLazyGridState(),
     ),
@@ -255,6 +257,7 @@ fun LibraryShell(
                 modifier = Modifier.fillMaxHeight(),
                 resume = state.resumeSpot(library, onPlay),
                 playingCorner = playingCorner,
+                onConvert = onConvert,
             )
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 when (val s = state.screen) {
