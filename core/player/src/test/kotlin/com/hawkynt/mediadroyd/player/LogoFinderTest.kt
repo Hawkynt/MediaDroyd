@@ -216,6 +216,20 @@ class LogoFinderTest {
     }
 
     @Test
+    fun `a quick fill on a map just learned is far from the full one, settled first it is not`() {
+        val frame = plated(301, alpha = 0.55f)
+        val full = LogoFinder.find(List(300) { plated(it) })!!.fill(frame)
+        fun off(a: PrepareFrame): Int {
+            var worst = 0
+            for (i in a.rgba.indices) worst = maxOf(worst, abs((a.rgba[i].toInt() and 255) - (full.rgba[i].toInt() and 255)))
+            return worst
+        }
+        val fresh = LogoFinder.find(List(300) { plated(it) })!!.fill(frame, quick = true)
+        val settled = LogoFinder.find(List(300) { plated(it) })!!.also { it.fill(frame) }.fill(frame, quick = true)
+        assertTrue("fresh ${off(fresh)}, settled ${off(settled)}", off(settled) <= 3 && off(fresh) > off(settled))
+    }
+
+    @Test
     fun `the median of nine without sorting them is the sorted fifth`() {
         val random = Random(7)
         repeat(20_000) {

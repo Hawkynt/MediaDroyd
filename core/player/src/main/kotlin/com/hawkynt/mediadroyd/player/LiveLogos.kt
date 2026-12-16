@@ -11,11 +11,12 @@ import java.util.concurrent.Executor
  * film's thirty frames take no more memory than a DVD's. From then on only the logo's corner of each picture played is
  * worked on — its [regionAt], the logo and a [MARGIN] round it —, so a picture's size costs nothing and a platform
  * whose pictures live on the graphics chip reads back that corner alone ([processRegion]); [process] does the same on a
- * whole picture. What the logo looks like — its colours and how much it lets through — is learned from the pictures
- * played alone, decoded as they are shown: every [sampleEvery]th teaches it, learned anew every [refreshEvery] of them,
- * on [learnOn] — a thread of its own keeps it off the one the pictures are drawn on —, the map learned anew taking the
- * old one's place when it is done. Until the first is, a few seconds into a part, the logo's box is painted over from
- * round it. A picture of a part not looked at yet, of a part without a logo, or of another size than the part was
+ * whole picture. What the logo looks like — its colours and how much it lets through — is learned from the logo's
+ * corner of the frames looked at, at their full size ([taught]: three minutes' variety at once), and of the pictures
+ * played, as they are shown: every [sampleEvery]th teaches it, learned anew every [refreshEvery] of them, on [learnOn]
+ * — a thread of its own keeps it off the one the pictures are drawn on —, the map learned anew taking the old one's
+ * place when it is done. Until the first is, the logo's box is painted over from round it. A logo found where the
+ * part before had its own goes on from what that one learned, so it is taken out better the longer the film plays. A picture of a part not looked at yet, of a part without a logo, or of another size than the part was
  * looked at for passes as it is.
  */
 class LiveLogos(
@@ -47,6 +48,16 @@ class LiveLogos(
     }
 
     /**
+     * When in the part starting at [fromUs] its frames are looked at — [count] of them: [LogoFinder.WINDOW] to find the
+     * logo in, [CORNERS] to teach it —: spread evenly over it, a film's last part only up to its end ([durationUs]; 0
+     * or less: not known) — past it there are none.
+     */
+    fun sampleTimes(fromUs: Long, durationUs: Long, count: Int = LogoFinder.WINDOW): List<Long> {
+        val toUs = if (durationUs > fromUs) minOf(fromUs + partUs, durationUs) else fromUs + partUs
+        return List(count) { i -> fromUs + (toUs - fromUs) * (2 * i + 1) / (2 * count) }
+    }
+
+    /**
      * The part starting at [fromUs] looked at: [samples], frames spread over it — the pictures played, [width] ×
      * [height], or copies of them shrunk to any smaller size of the same shape.
      */
@@ -58,12 +69,54 @@ class LiveLogos(
         }
         val mask = enlarged(found, width, height)
         val region = regionOf(mask, width, height)
+        // The same logo as a part already looked at: that part's learning goes on.
+        parts.values.firstOrNull { it.width == width && it.height == height && same(it.region, region) }?.let {
+            parts[fromUs] = it
+            return
+        }
         val cut = BooleanArray(region.width * region.height) { i ->
             mask[(region.top + i / region.width) * width + region.left + i % region.width]
         }
         val learner = LogoMap(region.width, region.height, cut).learner()
         val standIn = LogoMap(region.width, region.height, cut).paintedOver()
         parts[fromUs] = Part(width, height, region, standIn, learner, 0)
+    }
+
+    /**
+     * [map], learned anew, with its blend settled on [latest] in full, off the thread pictures are drawn on: the quick
+     * blends from there on start where this one ended, instead of from nothing — too far for a few rounds to reach.
+     */
+    private fun settled(map: LogoMap, latest: PrepareFrame): LogoMap {
+        map.fill(latest)
+        return map
+    }
+
+    /** Whether [a] and [b] are the same box, give or take what finding it in another stretch moves it. */
+    private fun same(a: PictureCrop?, b: PictureCrop): Boolean {
+        if (a == null) return false
+        val across = minOf(a.left + a.width, b.left + b.width) - maxOf(a.left, b.left)
+        val down = minOf(a.top + a.height, b.top + b.height) - maxOf(a.top, b.top)
+        if (across <= 0 || down <= 0) return false
+        val shared = across.toLong() * down
+        val union = a.width.toLong() * a.height + b.width.toLong() * b.height - shared
+        return shared >= SAME_SHARE * union
+    }
+
+    /**
+     * The logo's corner ([regionAt]) of the frames the part starting at [fromUs] was looked at in, at the size of the
+     * pictures played: what it looks like learned from them — on [learnOn], the map learned anew put in place.
+     */
+    fun taught(fromUs: Long, corners: List<PrepareFrame>) {
+        val part = parts[fromUs] ?: return
+        val learner = part.learner ?: return
+        val map = part.map ?: return
+        val usable = corners.filter { it.width == map.width && it.height == map.height }
+        if (usable.isEmpty()) return
+        learnOn.execute {
+            usable.forEach { learner.add(it) }
+            part.learned += usable.size
+            part.map = settled(learner.snapshot(), usable.last())
+        }
     }
 
     /** [found]'s logo where it is in a [width] × [height] picture: grown by a pixel of [found]'s at each side. */
@@ -130,7 +183,7 @@ class LiveLogos(
             learnOn.execute {
                 learner.add(region)
                 part.learned++
-                if (relearn) part.map = learner.snapshot()
+                if (relearn) part.map = settled(learner.snapshot(), region)
             }
         }
         return map.fill(region, quick = true)
@@ -162,6 +215,12 @@ class LiveLogos(
 
         /** …and every this many of them, it is learned anew: every four seconds or so. */
         const val REFRESH_EVERY = 20
+
+        /** How many frames of a part the logo's corner is taught from ([taught]), spread over it. */
+        const val CORNERS = 90
+
+        /** How much of two boxes has to be shared for them to be the same logo's. */
+        const val SAME_SHARE = 0.8
 
         /** How wide the frames a logo is found in are at most ([shrunk]). */
         const val FIND_WIDTH = 720

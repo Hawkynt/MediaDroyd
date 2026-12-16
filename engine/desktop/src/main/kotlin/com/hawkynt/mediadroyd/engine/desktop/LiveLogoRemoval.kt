@@ -1,7 +1,7 @@
 package com.hawkynt.mediadroyd.engine.desktop
 
 import com.hawkynt.mediadroyd.player.LiveLogos
-import com.hawkynt.mediadroyd.player.LogoFinder
+import com.hawkynt.mediadroyd.player.PictureCrop
 import com.hawkynt.mediadroyd.player.PrepareFrame
 
 /**
@@ -33,8 +33,14 @@ class LiveLogoRemoval(
                         Thread.sleep(IDLE_MS)
                         continue
                     }
-                    val (samples, width, height) = samples(skim, from, from + LiveLogos.PART_US)
+                    val times = logos.sampleTimes(from, skim.durationMs * 1000)
+                    val (samples, width, height) = samples(skim, times)
                     logos.scouted(from, samples, width, height)
+                    // Found: the same frames' logo corner, at full size, to learn it from.
+                    logos.regionAt(from, width, height)?.let { region ->
+                        val teaching = logos.sampleTimes(from, skim.durationMs * 1000, LiveLogos.CORNERS)
+                        logos.taught(from, corners(skim, teaching, region))
+                    }
                 }
             }
         }
@@ -45,17 +51,15 @@ class LiveLogoRemoval(
     }
 
     /**
-     * LogoFinder's frames for the part [fromUs] to [toUs] by [skim]: spread over it, the first picture at each place,
-     * shrunk for finding (LiveLogos.FIND_WIDTH); with the size of the pictures played.
+     * LogoFinder's frames by [skim]: the first picture at each of [times], shrunk for finding (LiveLogos.FIND_WIDTH);
+     * with the size of the pictures played.
      */
-    private fun samples(skim: MediaReader, fromUs: Long, toUs: Long): Triple<List<PrepareFrame>, Int, Int> {
+    private fun samples(skim: MediaReader, times: List<Long>): Triple<List<PrepareFrame>, Int, Int> {
         val frames = ArrayList<PrepareFrame>()
         var width = 0
         var height = 0
-        val count = LogoFinder.WINDOW
-        for (i in 0 until count) {
+        for (at in times) {
             if (!open) break
-            val at = fromUs + (toUs - fromUs) * (2 * i + 1) / (2 * count)
             skim.seek(at / 1000)
             var picture: MediaReader.Picture? = null
             while (picture == null) {
@@ -103,6 +107,26 @@ class LiveLogoRemoval(
         return MediaReader.Picture(
             picture.ptsMs, w, picture.height, out, hdr = picture.hdr, palColour = picture.palColour,
         )
+    }
+
+    /** The [region] of the first picture at each of [times] by [skim], at 8 bits. */
+    private fun corners(skim: MediaReader, times: List<Long>, region: PictureCrop): List<PrepareFrame> {
+        val out = ArrayList<PrepareFrame>()
+        for (at in times) {
+            if (!open) break
+            skim.seek(at / 1000)
+            var picture: MediaReader.Picture? = null
+            while (picture == null) {
+                val item = skim.read() ?: break
+                picture = item as? MediaReader.Picture
+            }
+            val p = picture ?: continue
+            val whole = PrepareFrame(p.ptsMs * 1000, p.width, p.height, eightBit(p))
+            if (region.left + region.width <= p.width && region.top + region.height <= p.height) {
+                out += LiveLogos.cropped(whole, region)
+            }
+        }
+        return out
     }
 
     /** [picture]'s RGBA at 8 bits: an HDR picture's by its values' upper bytes. */
