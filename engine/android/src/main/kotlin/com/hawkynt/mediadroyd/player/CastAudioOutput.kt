@@ -34,9 +34,13 @@ internal class CastAudioOutput(context: Context, private val capture: () -> ((Ca
             override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
                 val start = buffer.position()
                 val listener = capture()
-                val nextUs = if (listener == null) 0L else {
-                    val queuedUs = frames * 1_000_000L / config.sampleRate - positionUs.coerceAtLeast(0L)
-                    System.nanoTime() / 1000 + queuedUs.coerceIn(0L, 500_000L)
+                // When this sound will be heard on the phone, on the clock the picture's frames are stamped by.
+                val nextUs = if (listener == null) {
+                    0L
+                } else {
+                    PlaybackMath.playoutAtUs(
+                        System.nanoTime() / 1000, frames * 1_000_000L / config.sampleRate, positionUs,
+                    )
                 }
                 val complete = super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
                 val consumed = buffer.position() - start

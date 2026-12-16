@@ -26,6 +26,9 @@ class BlendTimeline {
     /** How far behind its frames the picture runs: a frame and a quarter, and [extraFrames] more. */
     val delayNs: Long get() = intervalNs * (1 + extraFrames) + intervalNs / LAG_PARTS
 
+    /** [delayNs] in frames: what the sound waits for the picture. */
+    val delayFrames: Float get() = 1f + extraFrames + 1f / LAG_PARTS
+
     /** A frame arrived at [atNs]; returns its steady time. */
     fun arrived(atNs: Long): Long {
         val gap = atNs - lastArrivalNs
