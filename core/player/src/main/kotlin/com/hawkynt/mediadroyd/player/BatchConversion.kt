@@ -306,8 +306,10 @@ class BatchRunner(private val media: BatchMedia) {
         val correction = if (settings.autoCorrect) AutoColour.measure(samples(location, durationUs)) else {
             AutoColour.Correction.None
         }
-        val logo = if (settings.removeLogos) LogoFinder.find(samples(location, durationUs, LOGO_SAMPLES)) else null
+        val logos = if (settings.removeLogos) logos(location, durationUs) else null
         val unblend = if (settings.unblend) Unblend() else null
+        // After a conversion that blended, the film's own rate back — not where Film rebuilds it anyway.
+        val filmRate = if (settings.unblend && !settings.film) FilmRate() else null
         val picture = settings.stage(correction)
         val stage = picture?.let { media.stage(it) ?: throw PrepareFailed("The picture stage cannot run here.") }
         val film = if (settings.film) media.film() ?: throw PrepareFailed("Film cannot run here.") else null
@@ -345,18 +347,20 @@ class BatchRunner(private val media: BatchMedia) {
                     else -> staged(frame)
                 }
             }
+            val timed: (PrepareFrame) -> Unit = if (filmRate == null) restored else { f -> filmRate.add(f).forEach(restored) }
             media.frames(location, 0) { frame ->
                 if (stopAsked) throw Stopped()
                 meter.read(frame)
-                val clean = logo?.fill(frame) ?: frame
-                if (unblend == null) restored(clean) else unblend.add(clean).forEach(restored)
+                val clean = logos?.at(frame.timeUs)?.fill(frame) ?: frame
+                if (unblend == null) timed(clean) else unblend.add(clean).forEach(timed)
                 if (meter.due()) {
                     meter.reported()
                     progress(meter.now().let { it.copy(fraction = it.fraction.coerceAtMost(0.99f)) })
                 }
                 true
             }
-            unblend?.finish()?.forEach(restored)
+            unblend?.finish()?.forEach(timed)
+            filmRate?.finish()?.forEach(restored)
             chain?.finish()
             film?.finish()?.forEach(staged)
             second?.finish()
@@ -376,15 +380,35 @@ class BatchRunner(private val media: BatchMedia) {
         return meter
     }
 
-    /** [count] frames spread over the film, for auto-correct to measure and logos to be found in. */
-    private fun samples(location: String, durationUs: Long, count: Int = SAMPLES): List<PrepareFrame> {
+    /**
+     * The logos of the film, looked for in each of its parts on its own (LogoFinder.WINDOW frames spread over each
+     * part, a part every [LOGO_PART_US], at least one and at most [LOGO_PARTS]) — a logo that moves, is swapped or comes
+     * and goes is found where it is in each. Part by part, so only one part's frames are held at a time.
+     */
+    private fun logos(location: String, durationUs: Long): LogoTrack {
+        if (durationUs <= 0) return LogoTrack(listOf(0L to LogoFinder.find(samples(location, 0, 0, LogoFinder.WINDOW))))
+        val count = (durationUs / LOGO_PART_US).toInt().coerceIn(1, LOGO_PARTS)
+        return LogoTrack(
+            (0 until count).map { i ->
+                val from = durationUs * i / count
+                from to LogoFinder.find(samples(location, from, durationUs * (i + 1) / count, LogoFinder.WINDOW))
+            },
+        )
+    }
+
+    /** [count] frames spread over the film, for auto-correct to measure. */
+    private fun samples(location: String, durationUs: Long, count: Int = SAMPLES): List<PrepareFrame> =
+        samples(location, 0, durationUs, count)
+
+    /** [count] frames spread from [fromUs] to [toUs]; with no end known, the first [count]. */
+    private fun samples(location: String, fromUs: Long, toUs: Long, count: Int): List<PrepareFrame> {
         val frames = mutableListOf<PrepareFrame>()
-        if (durationUs <= 0) {
-            media.frames(location, 0) { frames += it; frames.size < count }
+        if (toUs <= fromUs) {
+            media.frames(location, fromUs) { frames += it; frames.size < count }
             return frames
         }
         for (i in 0 until count) {
-            val at = durationUs * (2 * i + 1) / (2 * count)
+            val at = fromUs + (toUs - fromUs) * (2 * i + 1) / (2 * count)
             media.frames(location, at) { frames += it; false }
         }
         return frames
@@ -394,8 +418,11 @@ class BatchRunner(private val media: BatchMedia) {
         /** The frames auto-correct measures. */
         const val SAMPLES = 12
 
-        /** The frames a logo is looked for in. */
-        const val LOGO_SAMPLES = 60
+        /** About how long a part of the film is that its logo is looked for in on its own. */
+        const val LOGO_PART_US = 180_000_000L
+
+        /** The most parts a film's logo is looked for in. */
+        const val LOGO_PARTS = 12
 
         private const val DEFAULT_RATE = 25f
 

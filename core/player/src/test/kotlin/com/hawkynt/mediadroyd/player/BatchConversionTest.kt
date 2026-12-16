@@ -263,6 +263,28 @@ class BatchConversionTest {
     }
 
     @Test
+    fun `after unblending a 25 fps film comes out at its own 24, as long as before`() {
+        val media = FakeMedia(frames = 50)
+        val out = File(temp.root, "o.mkv")
+        BatchRunner(media).convert("/v/film.mkv", BatchSettings(unblend = true), out) {}
+        assertEquals(48, media.written.size)
+        assertEquals(1_000_000L / 24 + 1, media.written[1].timeUs - media.written[0].timeUs)
+        assertTrue(kotlin.math.abs(1_000_000L * 47 / 24 - media.written.last().timeUs) <= 1)
+    }
+
+    @Test
+    fun `with Film the rate is left to Film`() {
+        val media = FakeMedia(frames = 50)
+        BatchRunner(media).convert(
+            "/v/film.mkv",
+            BatchSettings(unblend = true, deinterlace = PictureAdjustment.Deinterlace.FILM),
+            File(temp.root, "o.mkv"),
+        ) {}
+        // Film's stand-in drops one in five; nothing more is dropped.
+        assertEquals(40, media.written.size)
+    }
+
+    @Test
     fun `the label names the restoring steps first`() {
         assertEquals(
             "Remove logos, Unblend, Auto-correct",

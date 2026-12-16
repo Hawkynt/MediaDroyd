@@ -585,114 +585,117 @@ details, Files, Settings and the player — are shared (`:ui`, Compose Multiplat
 - **Batch converter** (desktop only): the sidebar's Convert opens it; video files dropped onto it, or picked (a folder
   brings every video in it), queue up, each converted in turn into a new Matroska file beside the original — `Name
   (MediaDroyd).mkv`, a number added where that exists —, the original never touched. What a batch does is chosen once
-  for all its files, any mix of: remove logos (a station's logo or bug found by itself: sixty frames spread over the
-  film, each pixel near the picture's edges that shows a sharp edge in most of them while the picture under it changes
-  is the logo's, the marks grown by three pixels, specks too small to be letters dropped — then every frame's logo pixels
-  filled in from the picture around them, the nearest first; a film without one is left as it is), unblend (a frame that
-  is two neighbouring drawings mixed — what a careless conversion between NTSC and PAL leaves, ghosts in every movement
-  — replaced by the clean neighbour it is nearest to; a mix lasting more than two frames is a dissolve and stays),
-  deinterlace (Film, the player's own pulldown undoing — telecined 30 fps back to its 24 film pictures a second, PAL's
-  2:2 woven whole —, or any the preparation bakes in: YADIF, BWDIF, Greedy, TomsMoComp, MC Smooth, Adaptive by their CPU
-  references, Bob and Blend by their lines), denoise (the stage's edge-preserving filter, light, medium or strong),
-  auto-correct (levels and colour measured from twelve frames spread over the film: the darkest and lightest half
-  percent stretched towards the whole range by up to 1.6 times, the room left shared out as the picture had it, a middle
-  darker than 30 % or lighter than 60 % brought to it by gamma within 1.25 either way, and a colour cast set right by
-  the grey world of its mid-tones through temperature and tint — half of what it finds, at most 1500 K and a third of
-  the tint, since cartoons and night scenes are coloured on purpose — `AutoColour` in `:core:player`), smooth motion (an
-  in-between network: RIFE, IFRNet, DAIN, XVFI, CAIN, FLAVR, doubling the frame rate) and upscale (a neural upscaler:
-  waifu2x, Real-CUGAN, RealSR, Real-ESRGAN, any of their models; a network the app does not carry is fetched before the
-  batch starts). In that order: the logos removed and the mixed frames replaced on the original, then deinterlaced,
-  cleaned and corrected on the picture stage, then the in-betweens made and every picture enlarged — the preparation's
-  own chain (Prepared ahead), its encoder (FFmpeg: x264 or OpenH264, SVT-AV1 beyond 4096 × 2304, a tenth of a bit per
-  pixel shown) and the original's sound and subtitles copied in. While a batch runs, a progress window of its own shows
-  the file under way and its place in the batch, how far it is, its speed in frames a second over the last five seconds,
-  the time taken and the time left (the time so far stretched over the film still to come), and the newest picture read
-  beside the newest converted, twice a second; closed, it leaves the batch running, and the converter's Show progress
-  opens it again. The list shows each file's progress, the file made, or why it failed; a file can be taken off the list
-  before it runs, and a running batch stopped, which throws away only the file it was on. A batch with nothing chosen
-  does not start. The list and the choices last while the app runs; `MEDIADROYD_SHOW=convert` starts the app on the
-  converter with the files on its command line listed.
-- On X11 (XWayland under Wayland) the window offers and answers EWMH's `_NET_WM_PING`, which Java's AWT does not, so a
-  window manager that asks whether a used window is still there — TileWin, on wlroots — never greys it out as not
-  responding; AWT's X11 toolkit is reached for it by reflection, `java.desktop` opened to the app (`X11Ping`).
-- The picture is decoded on the graphics chip through FFmpeg's hardware decoding — D3D11VA, else DXVA2, on Windows;
-  NVDEC, else VA-API, on Linux — and copied back for the stage. Whatever the chip cannot decode (a codec or profile it
-  lacks, a driver that opens and then decodes nothing) FFmpeg decodes in software, the next device tried first; a chip
-  that fails midway hands over to software where it stopped. The panel's Video decoding puts software first, as the
-  phone's setting does, for a video the chip plays with errors, and says which decoder plays the picture.
-- The neural networks run on the same native tree as on the phone (`libmediadroyd.so` / `mediadroyd.dll`): ncnn on
-  Vulkan where the machine has a Vulkan device, else on the CPU. Their files live in the app-data folder's `models/`,
-  a folder per network beside `state.json`: RIFE, IFRNet, waifu2x, Real-CUGAN and Real-ESRGAN come inside the app
-  and are unpacked there on first use, every file checked against its SHA-256 (and put back if it no longer
-  matches); DAIN, XVFI, FLAVR, CAIN and RealSR are fetched there when picked, checked the same way. A self-test runs each unit
-  in a Java process of its own, so a network or a graphics driver that takes the process down takes only the test —
-  the same checks as on the phone (`NeuralChecks`), within the same limits. Real-ESRGAN runs on ncnn there too,
-  without TFLite: the compact video model (`realesr-animevideov3-x4`, 1.2 MB, carried) and the general model
-  (`realesrgan-x4plus`, RRDBNet, 33 MB, fetched when picked from the port's release zip — the file taken out and checked
-  against its digest), both as [Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) ships them,
-  picked under Real-ESRGAN's chip and tried like the rest; the general model agrees with Real-ESRGAN's PyTorch model
-  within 0.16 per value on average ([tools/realesrgan](tools/realesrgan/README.md)). Colour for black-and-white
-  pictures by [DDColor](https://github.com/piddnad/DDColor) (Apache-2.0, its paper-tiny model written out for ncnn,
-  116 MB, fetched when picked and tested like the other networks): the network sees the picture's lightness at
-  256 × 256 on a thread of its own whenever it is free, its colour is smoothed over time, dropped at a cut, and laid
-  under every frame's own full-resolution lightness on the graphics card — so detail stays the picture's and the colour
-  does not flicker; it agrees with DDColor's PyTorch model within 0.2 of a and b's ±128 on average
-  ([tools/ddcolor](tools/ddcolor/README.md)); its chip shows where the files can be had, in place or online.
-- The screens are the Android ones, laid out for a mouse, a keyboard and a large window: menus, keyboard shortcuts
-  (space to pause, arrows to seek, F to go full screen, S for the next subtitles, P for the picture, sound and
-  track panel, N for the next episode, [ and ] for slower and faster, C for a snapshot, `,` and `.` for one frame back
-  and forward, Page Up and Page Down for the next and the previous chapter, L to repeat a part), a window that
-  remembers its size and place.
-- Snapshot: the camera button (or C) saves the picture as the stage shows it, filters and all, as a PNG in the user's
-  Pictures folder (`MediaDroyd` inside it; on Linux the one xdg-user-dirs names, on Windows the one Windows knows of,
-  wherever it or OneDrive moved it) and shows where it went.
-- Subtitles from the file itself and from the files beside it (`Film.de.srt`), outlined over the picture; the
-  language last picked is where the next video starts, and the panel's subtitle delay (−10 … +10 s in tenths of a
-  second, Sooner and Later) is kept per video, as on the phone — a file's own subtitle stream is read as it plays, so
-  its lines come sooner only as far as it is read ahead, about a second. ASS/SSA subtitles are drawn as they were
-  authored, by [libass](https://github.com/libass/libass) — their fonts (those the file carries, then the system's),
-  positions, rotations, karaoke, fades and drawn signs — at the size the picture is shown, so the text stays sharp, and
-  follow the same delay. Teletext pages of DVB recordings are subtitle tracks, as on the phone. A second subtitle track
-  shows at the top, as on the phone. Sound tracks likewise, the file's own and those beside it (`Film.en.ac3`).
-  Playback speed from 0.2× to 5×, the sound at its own pitch, kept for the next video.
-- Sound settings in the same panel, through the very sample code Android runs (`LoudnessChain` in `:core:player`):
-  the loudness gain (−12 … +12 dB), even loudness (ReplayGain from the tags FFmpeg reads, else EBU R128 measured as it
-  plays), night mode for the evening, the equalizer as on the phone, and the audio delay, −2.5 … +2.5 s as on the phone, in 50 ms steps with Sooner
-  and Later; all but night mode are kept for the next video. A sound set sooner than the picture holds that many more
-  decoded pictures back, up to half a gigabyte of them; a sound set later is held that long before the sound output,
-  so the reader runs ahead to the pictures due.
-- The sound goes out through Java Sound, the JVM's own output (ALSA — so PipeWire or PulseAudio — on Linux,
-  DirectSound on Windows), and the position it has played is the clock the pictures follow. Measured on Linux under
-  PipeWire, that position moves in 10.7 ms steps within 3 ms rms (5.4 ms at most) of a straight line against the wall
-  clock, a third of a 60 Hz refresh at worst, and stands still while paused
-  ([tools/sound-clock](tools/sound-clock/README.md)). miniaudio was weighed in its place and left out: it would add a
-  native sound path beside the JVM's for what the player does not use — exclusive mode, a lower latency the clock does
-  not need — and neither carries what would be worth one, the surround bitstream to a receiver that the phone's
-  passthrough sends.
-- Settings, watched state and secrets stay on the machine: in the user's application-data folder, the settings and
-  watched marks as JSON (`settings.json`, taken over once from the `state.properties` of earlier builds), the passwords
-  encrypted by the system (DPAPI on Windows, the Secret Service on Linux; where no Secret Service runs, in a file only
-  the user can read).
-- Network sources are added from the wall's Network sources button — tried once before they are kept; SMB servers
-  announcing themselves on the local network (mDNS, `_smb._tcp`) are offered with one click — and their
-  movies and shows join the local folder's on one wall; they play, subtitles and sound files beside them included,
-  through FFmpeg reading the source's files directly.
-- Media keys and the system's now-playing panel (SMTC on Windows, MPRIS on Linux): play, pause, stop, next and
-  previous in the queue, and the title of what plays; the screensaver held off while something plays (Windows: the
-  thread's execution state; Linux: an idle lock from systemd-logind and the desktop's own screensaver asked over
-  D-Bus, org.freedesktop.ScreenSaver).
-- Matching the refresh rate, in Settings: the monitor the player is on switches to a mode of its size whose refresh
-  is a whole multiple of the film's rate at its speed — 23.976 or 24 Hz for a film, 50 Hz for PAL, 59.94 for NTSC
-  video — and back to its own once playback ends, the app closes or is stopped (Windows: ChangeDisplaySettingsEx,
-  for the program only, which Windows undoes itself however it ends; Linux on X11: XRandR through `xrandr`). Under
-  Wayland the compositor keeps the screen's mode to itself, so the row does not show there; Even frames keeps the
-  frames even at the mode the monitor has.
-- Even frames locks to the monitor as it really refreshes and to the sound's clock as it really runs, measured while
-  the video plays, as on the phone; the speed is nudged without a seek — the sound's tempo changed as it plays
-  (FFmpeg's `atempo` takes the new tempo running, so nothing it holds is dropped and nothing clicks), the clock going
-  on from where it stands — so a nudge shows no picture twice and leaves none out. A speed the household chooses
-  starts the sound afresh from where it is, as before.
-- Not on the desktop: the second screen and casting, the phone's lock and gestures for volume and brightness, the NPU.
+  for all its files, any mix of: remove logos (a station's logo or bug found by itself, part by part — the film cut
+  into parts of about three minutes, at most twelve, thirty frames spread over each, so a logo that moves, is swapped
+  or comes and goes is found where it is in each: each pixel near the picture's edges that shows a sharp edge in most
+  of them while the picture under it changes is the logo's outline, grown by three pixels, what it encloses taken in,
+  specks too small to be letters dropped, and the box round it taken so an animated logo's moving parts are inside;
+  then how see-through each pixel of it is, from how much of the picture's own change comes through there — the
+  outline painted over from the picture around it and evened out, the inside of a see-through logo recovered from
+  under it, the clear rest of the box kept; a film without one is left as it is), unblend (a frame that is two
+  neighbouring drawings mixed — what a careless conversion between NTSC and PAL leaves, ghosts in every movement —
+  replaced by the clean neighbour it is nearest to; a mix lasting more than two frames is a dissolve and stays — then
+  the film brought back to the rate it was drawn at: at 25 fps one frame in 25, at 29.97 or 30 one in five, the one
+  most like the frame before it, dropped and the rest timed evenly at 24 or 23.976, the length and the sound kept; not
+  with Film, which does its own), deinterlace (Film, the player's own pulldown undoing — telecined 30 fps back to its
+  24 film pictures a second, PAL's 2:2 woven whole —, or any the preparation bakes in: YADIF, BWDIF, Greedy,
+  TomsMoComp, MC Smooth, Adaptive by their CPU references, Bob and Blend by their lines), denoise (the stage's
+  edge-preserving filter, light, medium or strong), auto-correct (levels and colour measured from twelve frames spread
+  over the film: the darkest and lightest half percent stretched towards the whole range by up to 1.6 times, the room
+  left shared out as the picture had it, a middle darker than 30 % or lighter than 60 % brought to it by gamma within
+  1.25 either way, and a colour cast set right by the grey world of its mid-tones through temperature and tint — half
+  of what it finds, at most 1500 K and a third of the tint, since cartoons and night scenes are coloured on purpose —
+  `AutoColour` in `:core:player`), smooth motion (an in-between network: RIFE, IFRNet, DAIN, XVFI, CAIN, FLAVR,
+  doubling the frame rate) and upscale (a neural upscaler: waifu2x, Real-CUGAN, RealSR, Real-ESRGAN, any of their
+  models; a network the app does not carry is fetched before the batch starts; each network opened on the graphics
+  card and on the processor and the first frame run on both, the faster kept — an integrated graphics chip can be the
+  slower). In that order: the logos removed and the mixed frames replaced on the original, then deinterlaced, cleaned
+  and corrected on the picture stage, then the in-betweens made and every picture enlarged — the preparation's own
+  chain (Prepared ahead), its encoder (FFmpeg: x264 or OpenH264, SVT-AV1 beyond 4096 × 2304, a tenth of a bit per
+  pixel shown) and the original's sound and subtitles copied in. While a batch runs, a progress window of its own
+  shows the file under way and its place in the batch, how far it is, its speed in frames a second over the last five
+  seconds, the time taken and the time left (the time so far stretched over the film still to come), and the newest
+  picture read beside the newest converted, twice a second; closed, it leaves the batch running, and the converter's
+  Show progress opens it again. The list shows each file's progress, the file made, or why it failed; a file can be
+  taken off the list before it runs, and a running batch stopped, which throws away only the file it was on. A batch
+  with nothing chosen does not start. The list and the choices last while the app runs; `MEDIADROYD_SHOW=convert`
+  starts the app on the converter with the files on its command line listed. - On X11 (XWayland under Wayland) the
+  window offers and answers EWMH's `_NET_WM_PING`, which Java's AWT does not, so a window manager that asks whether a
+  used window is still there — TileWin, on wlroots — never greys it out as not responding; AWT's X11 toolkit is
+  reached for it by reflection, `java.desktop` opened to the app (`X11Ping`). - The picture is decoded on the graphics
+  chip through FFmpeg's hardware decoding — D3D11VA, else DXVA2, on Windows; NVDEC, else VA-API, on Linux — and copied
+  back for the stage. Whatever the chip cannot decode (a codec or profile it lacks, a driver that opens and then
+  decodes nothing) FFmpeg decodes in software, the next device tried first; a chip that fails midway hands over to
+  software where it stopped. The panel's Video decoding puts software first, as the phone's setting does, for a video
+  the chip plays with errors, and says which decoder plays the picture. - The neural networks run on the same native
+  tree as on the phone (`libmediadroyd.so` / `mediadroyd.dll`): ncnn on Vulkan where the machine has a Vulkan device,
+  else on the CPU. Their files live in the app-data folder's `models/`, a folder per network beside `state.json`:
+  RIFE, IFRNet, waifu2x, Real-CUGAN and Real-ESRGAN come inside the app and are unpacked there on first use, every
+  file checked against its SHA-256 (and put back if it no longer matches); DAIN, XVFI, FLAVR, CAIN and RealSR are
+  fetched there when picked, checked the same way. A self-test runs each unit in a Java process of its own, so a
+  network or a graphics driver that takes the process down takes only the test — the same checks as on the phone
+  (`NeuralChecks`), within the same limits. Real-ESRGAN runs on ncnn there too, without TFLite: the compact video
+  model (`realesr-animevideov3-x4`, 1.2 MB, carried) and the general model (`realesrgan-x4plus`, RRDBNet, 33 MB,
+  fetched when picked from the port's release zip — the file taken out and checked against its digest), both as
+  [Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) ships them, picked under Real-ESRGAN's
+  chip and tried like the rest; the general model agrees with Real-ESRGAN's PyTorch model within 0.16 per value on
+  average ([tools/realesrgan](tools/realesrgan/README.md)). Colour for black-and-white pictures by
+  [DDColor](https://github.com/piddnad/DDColor) (Apache-2.0, its paper-tiny model written out for ncnn, 116 MB,
+  fetched when picked and tested like the other networks): the network sees the picture's lightness at 256 × 256 on a
+  thread of its own whenever it is free, its colour is smoothed over time, dropped at a cut, and laid under every
+  frame's own full-resolution lightness on the graphics card — so detail stays the picture's and the colour does not
+  flicker; it agrees with DDColor's PyTorch model within 0.2 of a and b's ±128 on average
+  ([tools/ddcolor](tools/ddcolor/README.md)); its chip shows where the files can be had, in place or online. - The
+  screens are the Android ones, laid out for a mouse, a keyboard and a large window: menus, keyboard shortcuts (space
+  to pause, arrows to seek, F to go full screen, S for the next subtitles, P for the picture, sound and track panel, N
+  for the next episode, [ and ] for slower and faster, C for a snapshot, `,` and `.` for one frame back and forward,
+  Page Up and Page Down for the next and the previous chapter, L to repeat a part), a window that remembers its size
+  and place. - Snapshot: the camera button (or C) saves the picture as the stage shows it, filters and all, as a PNG
+  in the user's Pictures folder (`MediaDroyd` inside it; on Linux the one xdg-user-dirs names, on Windows the one
+  Windows knows of, wherever it or OneDrive moved it) and shows where it went. - Subtitles from the file itself and
+  from the files beside it (`Film.de.srt`), outlined over the picture; the language last picked is where the next
+  video starts, and the panel's subtitle delay (−10 … +10 s in tenths of a second, Sooner and Later) is kept per
+  video, as on the phone — a file's own subtitle stream is read as it plays, so its lines come sooner only as far as
+  it is read ahead, about a second. ASS/SSA subtitles are drawn as they were authored, by
+  [libass](https://github.com/libass/libass) — their fonts (those the file carries, then the system's), positions,
+  rotations, karaoke, fades and drawn signs — at the size the picture is shown, so the text stays sharp, and follow
+  the same delay. Teletext pages of DVB recordings are subtitle tracks, as on the phone. A second subtitle track shows
+  at the top, as on the phone. Sound tracks likewise, the file's own and those beside it (`Film.en.ac3`). Playback
+  speed from 0.2× to 5×, the sound at its own pitch, kept for the next video. - Sound settings in the same panel,
+  through the very sample code Android runs (`LoudnessChain` in `:core:player`): the loudness gain (−12 … +12 dB),
+  even loudness (ReplayGain from the tags FFmpeg reads, else EBU R128 measured as it plays), night mode for the
+  evening, the equalizer as on the phone, and the audio delay, −2.5 … +2.5 s as on the phone, in 50 ms steps with
+  Sooner and Later; all but night mode are kept for the next video. A sound set sooner than the picture holds that
+  many more decoded pictures back, up to half a gigabyte of them; a sound set later is held that long before the sound
+  output, so the reader runs ahead to the pictures due. - The sound goes out through Java Sound, the JVM's own output
+  (ALSA — so PipeWire or PulseAudio — on Linux, DirectSound on Windows), and the position it has played is the clock
+  the pictures follow. Measured on Linux under PipeWire, that position moves in 10.7 ms steps within 3 ms rms (5.4 ms
+  at most) of a straight line against the wall clock, a third of a 60 Hz refresh at worst, and stands still while
+  paused ([tools/sound-clock](tools/sound-clock/README.md)). miniaudio was weighed in its place and left out: it would
+  add a native sound path beside the JVM's for what the player does not use — exclusive mode, a lower latency the
+  clock does not need — and neither carries what would be worth one, the surround bitstream to a receiver that the
+  phone's passthrough sends. - Settings, watched state and secrets stay on the machine: in the user's application-data
+  folder, the settings and watched marks as JSON (`settings.json`, taken over once from the `state.properties` of
+  earlier builds), the passwords encrypted by the system (DPAPI on Windows, the Secret Service on Linux; where no
+  Secret Service runs, in a file only the user can read). - Network sources are added from the wall's Network sources
+  button — tried once before they are kept; SMB servers announcing themselves on the local network (mDNS, `_smb._tcp`)
+  are offered with one click — and their movies and shows join the local folder's on one wall; they play, subtitles
+  and sound files beside them included, through FFmpeg reading the source's files directly. - Media keys and the
+  system's now-playing panel (SMTC on Windows, MPRIS on Linux): play, pause, stop, next and previous in the queue, and
+  the title of what plays; the screensaver held off while something plays (Windows: the thread's execution state;
+  Linux: an idle lock from systemd-logind and the desktop's own screensaver asked over D-Bus,
+  org.freedesktop.ScreenSaver). - Matching the refresh rate, in Settings: the monitor the player is on switches to a
+  mode of its size whose refresh is a whole multiple of the film's rate at its speed — 23.976 or 24 Hz for a film, 50
+  Hz for PAL, 59.94 for NTSC video — and back to its own once playback ends, the app closes or is stopped (Windows:
+  ChangeDisplaySettingsEx, for the program only, which Windows undoes itself however it ends; Linux on X11: XRandR
+  through `xrandr`). Under Wayland the compositor keeps the screen's mode to itself, so the row does not show there;
+  Even frames keeps the frames even at the mode the monitor has. - Even frames locks to the monitor as it really
+  refreshes and to the sound's clock as it really runs, measured while the video plays, as on the phone; the speed is
+  nudged without a seek — the sound's tempo changed as it plays (FFmpeg's `atempo` takes the new tempo running, so
+  nothing it holds is dropped and nothing clicks), the clock going on from where it stands — so a nudge shows no
+  picture twice and leaves none out. A speed the household chooses starts the sound afresh from where it is, as
+  before. - Not on the desktop: the second screen and casting, the phone's lock and gestures for volume and
+  brightness, the NPU.
 
 </details>
 
