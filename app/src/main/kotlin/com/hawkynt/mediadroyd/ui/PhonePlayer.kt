@@ -1050,6 +1050,8 @@ fun PhonePlayer(
             // A changed crop reshapes the view at once, not on the next round.
             val main = android.os.Handler(android.os.Looper.getMainLooper())
             made.onCrop = { _, _ -> main.post { routeAtOnce[0]?.invoke() } }
+            // While a rendered cast runs, each picture's timing goes to its lip sync.
+            made.lipSync = { casting.lipSync }
         }
         engine.planesTo(stage)
         if (wanted) {

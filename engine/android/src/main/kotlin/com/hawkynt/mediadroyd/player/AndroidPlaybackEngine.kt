@@ -263,7 +263,7 @@ class AndroidPlaybackEngine(
                         // A filtered picture can run a few frames behind; the sound waits as long, counted by the
                         // video's own frame rate ([pictureLatencyMs]).
                         { tuning.audioDelayMs + pictureLatencyMs(videoFrameRate[0]) },
-                    )
+                    ) { atNs, ptsUs -> onSoundHeard?.invoke(atNs, ptsUs) }
                 }
                     .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER),
             )
@@ -643,13 +643,36 @@ class AndroidPlaybackEngine(
     /** Told each picture's release to the screen, in System.nanoTime's time, while set; null for none. */
     var onFrameReleased: ((releaseTimeNs: Long) -> Unit)? = null
         set(value) {
-            field?.let { exo.clearVideoFrameMetadataListener(frameListener) }
             field = value
-            if (value != null) exo.setVideoFrameMetadataListener(frameListener)
+            listenToFrames()
         }
 
-    private val frameListener = androidx.media3.exoplayer.video.VideoFrameMetadataListener { _, releaseTimeNs, _, _ ->
+    /**
+     * Told each frame's moment in the film (µs) and its release to the screen (System.nanoTime's ns) while set: with
+     * [onSoundHeard], what the rendered cast's lip sync matches its picture to its sound by.
+     */
+    var onFrameMoment: ((ptsUs: Long, releaseTimeNs: Long) -> Unit)? = null
+        set(value) {
+            field = value
+            listenToFrames()
+        }
+
+    /** Told, on the playback thread while set, which moment of the film (µs) is heard when (System.nanoTime's ns). */
+    @Volatile
+    var onSoundHeard: ((atNs: Long, ptsUs: Long) -> Unit)? = null
+
+    private var frameListening = false
+
+    private fun listenToFrames() {
+        val wanted = onFrameReleased != null || onFrameMoment != null
+        if (wanted == frameListening) return
+        frameListening = wanted
+        if (wanted) exo.setVideoFrameMetadataListener(frameListener) else exo.clearVideoFrameMetadataListener(frameListener)
+    }
+
+    private val frameListener = androidx.media3.exoplayer.video.VideoFrameMetadataListener { ptsUs, releaseTimeNs, _, _ ->
         onFrameReleased?.invoke(releaseTimeNs)
+        onFrameMoment?.invoke(ptsUs, releaseTimeNs)
     }
 
     /** Whether what is open plays with sound files beside it merged in. */

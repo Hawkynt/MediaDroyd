@@ -244,6 +244,18 @@ object PlaybackMath {
     fun pictureLatencyMs(frames: Float, frameRate: Float, measuredMs: Int): Int =
         if (frameRate > 0f && frameRate.isFinite()) (frames * 1000f / frameRate).roundToInt() else measuredMs
 
+    /**
+     * When sound handed to the audio output at [nowUs] will be heard: once everything [writtenUs] before it, less what
+     * has [playedUs] already, has played — the output's whole queue, its buffer and the device's own way to the
+     * speaker (680 ms on a Galaxy S20 at 1.75×). A clock not started or run past what was written counts none; an
+     * absurd queue is held to [MAX_QUEUE_US]. All times are in µs of playout.
+     */
+    fun playoutAtUs(nowUs: Long, writtenUs: Long, playedUs: Long): Long =
+        nowUs + (writtenUs - playedUs.coerceAtLeast(0L)).coerceIn(0L, MAX_QUEUE_US)
+
+    /** The longest queue an audio output is believed to hold. */
+    const val MAX_QUEUE_US = 3_000_000L
+
     /** The slowest and fastest speed the player offers. */
     const val SPEED_MIN = 0.2f
     const val SPEED_MAX = 5f
