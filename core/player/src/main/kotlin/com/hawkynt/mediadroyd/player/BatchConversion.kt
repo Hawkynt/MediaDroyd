@@ -383,7 +383,8 @@ class BatchRunner(private val media: BatchMedia) {
     /**
      * The logos of the film, looked for in each of its parts on its own (LogoFinder.WINDOW frames spread over each
      * part, a part every [LOGO_PART_US], at least one and at most [LOGO_PARTS]) — a logo that moves, is swapped or comes
-     * and goes is found where it is in each. Part by part, so only one part's frames are held at a time.
+     * and goes is found where it is in each; then each logo found learned from every frame of its part (LogoMap's
+     * figures hold over many frames, not a few). Part by part, so only one part's samples are held at a time.
      */
     private fun logos(location: String, durationUs: Long): LogoTrack {
         if (durationUs <= 0) return LogoTrack(listOf(0L to LogoFinder.find(samples(location, 0, 0, LogoFinder.WINDOW))))
@@ -391,7 +392,17 @@ class BatchRunner(private val media: BatchMedia) {
         return LogoTrack(
             (0 until count).map { i ->
                 val from = durationUs * i / count
-                from to LogoFinder.find(samples(location, from, durationUs * (i + 1) / count, LogoFinder.WINDOW))
+                val to = durationUs * (i + 1) / count
+                from to LogoFinder.find(samples(location, from, to, LogoFinder.WINDOW))?.let { found ->
+                    val learner = found.learner()
+                    media.frames(location, from) { frame ->
+                        if (stopAsked) throw Stopped()
+                        if (frame.timeUs >= to) return@frames false
+                        learner.add(frame)
+                        true
+                    }
+                    learner.finish()
+                }
             },
         )
     }
