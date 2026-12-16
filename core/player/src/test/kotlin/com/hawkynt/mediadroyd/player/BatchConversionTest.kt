@@ -21,6 +21,8 @@ class BatchConversionTest {
         assertTrue(BatchSettings().isEmpty)
         assertFalse(BatchSettings(autoCorrect = true).isEmpty)
         assertFalse(BatchSettings(denoise = BatchSettings.Denoise.LIGHT).isEmpty)
+        assertFalse(BatchSettings(removeLogos = true).isEmpty)
+        assertFalse(BatchSettings(unblend = true).isEmpty)
     }
 
     @Test
@@ -249,5 +251,22 @@ class BatchConversionTest {
         }.exceptionOrNull()
         assertTrue(e is PrepareFailed)
         assertFalse(out.exists())
+    }
+
+    @Test
+    fun `logos and mixed frames looked for, every frame passes where there are none`() {
+        val media = FakeMedia()
+        val out = File(temp.root, "o.mkv")
+        BatchRunner(media).convert("/v/film.mkv", BatchSettings(removeLogos = true, unblend = true), out) {}
+        assertEquals(10, media.written.size)
+        assertTrue(out.isFile)
+    }
+
+    @Test
+    fun `the label names the restoring steps first`() {
+        assertEquals(
+            "Remove logos, Unblend, Auto-correct",
+            BatchSettings(removeLogos = true, unblend = true, autoCorrect = true).label,
+        )
     }
 }
