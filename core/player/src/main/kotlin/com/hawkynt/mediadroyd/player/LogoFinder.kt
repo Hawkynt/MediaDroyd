@@ -331,6 +331,18 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
     /** The painted pixels in the order they are filled. */
     private var paintOrder: IntArray = order
 
+    /** The pixels the logo changes, blended into the picture round them once taken out. */
+    private var blended: IntArray = IntArray(0)
+
+    /** For each pixel, which of its four sides ([SIDES]) cross the logo's own edges, a bit each. */
+    private var cuts: ByteArray = ByteArray(0)
+
+    /** For each blended pixel's four sides: the neighbour's pixel (−1: off the picture)… */
+    private var neighbourPixel: IntArray = IntArray(0)
+
+    /** …and its place among the blended (−1: not one of them). */
+    private var neighbourIndex: IntArray = IntArray(0)
+
     /** [unknown]'s pixels layer by layer from the known picture round them. */
     private fun orderOf(unknown: BooleanArray): IntArray {
         val known = BooleanArray(unknown.size) { !unknown[it] }
@@ -505,6 +517,39 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
                 }
                 return false
             }
+            // For the blend into the picture around: the pixels changed, and which of their sides cross the logo's own
+            // edges (what it adds or lets through steps there) — a step the picture shows there is the logo's.
+            val changed = order.filter { p -> (0 until 3).any { t[p * 3 + it] < 1f } }
+            blended = changed.toIntArray()
+            val slot = IntArray(mask.size) { -1 }
+            for ((i, p) in changed.withIndex()) slot[p] = i
+            neighbourPixel = IntArray(changed.size * 4) { -1 }
+            neighbourIndex = IntArray(changed.size * 4) { -1 }
+            for ((i, p) in changed.withIndex()) {
+                for ((side, d) in SIDES.withIndex()) {
+                    val nx = p % width + d.first
+                    val ny = p / width + d.second
+                    if (nx !in 0 until width || ny !in 0 until height) continue
+                    val q = ny * width + nx
+                    neighbourPixel[i * 4 + side] = q
+                    neighbourIndex[i * 4 + side] = slot[q]
+                }
+            }
+            cuts = ByteArray(mask.size)
+            for (p in changed) {
+                val x = p % width
+                val y = p / width
+                for ((side, d) in SIDES.withIndex()) {
+                    val nx = x + d.first
+                    val ny = y + d.second
+                    if (nx !in 0 until width || ny !in 0 until height) continue
+                    val q = ny * width + nx
+                    val across = (0 until 3).any { k ->
+                        abs(a[p * 3 + k] - a[q * 3 + k]) >= CUT_ADDED || abs(t[p * 3 + k] - t[q * 3 + k]) >= CUT_THROUGH
+                    }
+                    if (across) cuts[p] = (cuts[p].toInt() or (1 shl side)).toByte()
+                }
+            }
             val hard = BooleanArray(mask.size) { mask[it] && hardEdge(it) }
             painted = BooleanArray(mask.size) { p ->
                 mask[p] && ((0 until 3).any { t[p * 3 + it] < COLOURED } || neighbours(p).any { hard[it] } || hard[p])
@@ -563,7 +608,59 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
                 out[p * 4 + k] = near[4].toByte()
             }
         }
+        blend(out)
         return PrepareFrame(frame.timeUs, width, height, out, frame.topFieldFirst)
+    }
+
+    /**
+     * [out]'s changed pixels blended into the picture round them: the detail taken out is kept — each pixel's steps to
+     * its neighbours — but where a side crosses the logo's own edges its step is dropped, and the whole is solved
+     * against the picture round it (Poisson image editing: Pérez, Gangnet, Blake 2003, by successive over-relaxation).
+     * What the logo leaves where it was measured a little off — its shape, a step along its edges — goes; the level
+     * comes from the picture round it.
+     */
+    private fun blend(out: ByteArray) {
+        if (blended.isEmpty()) return
+        val count = blended.size
+        val guide = FloatArray(count * 3)
+        for ((i, p) in blended.withIndex()) {
+            for (k in 0 until 3) guide[i * 3 + k] = (out[p * 4 + k].toInt() and 255).toFloat()
+        }
+        val value = guide.copyOf()
+        // Each pixel's four neighbours: inside (an index into value) or outside (its fixed value), and the step kept.
+        val inside = neighbourIndex
+        val fixed = FloatArray(count * 4 * 3)
+        val steps = FloatArray(count * 4 * 3)
+        for (i in 0 until count) for (side in 0 until 4) {
+            val q = neighbourPixel[i * 4 + side]
+            if (q < 0) continue
+            val j = inside[i * 4 + side]
+            val cut = cuts[blended[i]].toInt() and (1 shl side) != 0
+            for (k in 0 until 3) {
+                val there = if (j >= 0) guide[j * 3 + k] else (out[q * 4 + k].toInt() and 255).toFloat()
+                if (j < 0) fixed[(i * 4 + side) * 3 + k] = there
+                steps[(i * 4 + side) * 3 + k] = if (cut) 0f else guide[i * 3 + k] - there
+            }
+        }
+        repeat(BLENDING) {
+            for (i in 0 until count) for (k in 0 until 3) {
+                var sum = 0f
+                var n = 0
+                for (side in 0 until 4) {
+                    val e = i * 4 + side
+                    if (neighbourPixel[e] < 0) continue
+                    val j = inside[e]
+                    sum += (if (j >= 0) value[j * 3 + k] else fixed[e * 3 + k]) + steps[e * 3 + k]
+                    n++
+                }
+                if (n == 0) continue
+                val old = value[i * 3 + k]
+                value[i * 3 + k] = old + OVER_RELAXATION * (sum / n - old)
+            }
+        }
+        for ((i, p) in blended.withIndex()) {
+            for (k in 0 until 3) out[p * 4 + k] = (value[i * 3 + k] + 0.5f).toInt().coerceIn(0, 255).toByte()
+        }
     }
 
     private fun smooth(x: Float, from: Float, to: Float): Float {
@@ -638,6 +735,18 @@ class LogoMap(val width: Int, val height: Int, val mask: BooleanArray) {
         const val HARD_EDGE = 25f
 
         private val SIDES = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
+
+        /** A step this big in what the logo adds, between neighbours, is its edge, for the blend… */
+        const val CUT_ADDED = 6f
+
+        /** …and so is one this big in how much it lets through. */
+        const val CUT_THROUGH = 0.08f
+
+        /** How often the blend goes over the pixels… */
+        const val BLENDING = 120
+
+        /** …and how far past each new value it goes, to settle sooner. */
+        const val OVER_RELAXATION = 1.85f
 
         /** Letting this much through in every colour, a pixel is taken as untouched. */
         const val CLEAR = 0.92
