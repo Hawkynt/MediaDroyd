@@ -690,8 +690,9 @@ details, Files, Settings and the player — are shared (`:ui`, Compose Multiplat
   and sound files beside them included, through FFmpeg reading the source's files directly. - Media keys and the
   system's now-playing panel (SMTC on Windows, MPRIS on Linux): play, pause, stop, next and previous in the queue, and
   the title of what plays; the screensaver held off while something plays (Windows: the thread's execution state;
-  Linux: an idle lock from systemd-logind and the desktop's own screensaver asked over D-Bus,
-  org.freedesktop.ScreenSaver). - Matching the refresh rate, in Settings: the monitor the player is on switches to a
+  Linux: an idle lock from systemd-logind, which ends with the app's process even when it is killed, and the
+  desktop's own screensaver asked over D-Bus, org.freedesktop.ScreenSaver). Closing the main window always ends the
+  app: whatever part of shutting down hangs or fails, the app is gone within five seconds. - Matching the refresh rate, in Settings: the monitor the player is on switches to a
   mode of its size whose refresh is a whole multiple of the film's rate at its speed — 23.976 or 24 Hz for a film, 50
   Hz for PAL, 59.94 for NTSC video — and back to its own once playback ends, the app closes or is stopped (Windows:
   ChangeDisplaySettingsEx, for the program only, which Windows undoes itself however it ends; Linux on X11: XRandR

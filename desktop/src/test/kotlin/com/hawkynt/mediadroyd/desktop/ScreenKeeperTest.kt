@@ -1,5 +1,6 @@
 package com.hawkynt.mediadroyd.desktop
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -42,5 +43,17 @@ class ScreenKeeperTest {
             keeper.keepOn(false)
             assertTrue(waitFor { !locks().lines().any { it.startsWith("MediaDroyd ") } })
         }
+    }
+
+    @Test
+    fun `given the app's process dies without letting go, the idle lock's holder ends with it`() {
+        val command = ScreenKeeper.holdCommand("idle", ProcessHandle.current().pid())
+        assertEquals(listOf("systemd-inhibit", "--what=idle"), command.take(2))
+        // The held command ends when the given process is gone: shown here with a process that is already gone.
+        assumeTrue(System.getProperty("os.name").startsWith("Linux"))
+        val gone = ProcessBuilder("true").start().apply { waitFor() }.pid()
+        val held = ScreenKeeper.holdCommand("idle", gone).dropWhile { !it.startsWith("--mode") }.drop(1)
+        val process = ProcessBuilder(held).redirectErrorStream(true).start()
+        assertTrue(process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS))
     }
 }
