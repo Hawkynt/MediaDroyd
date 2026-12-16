@@ -13,13 +13,27 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 
 /**
  * Lip-sync: the picture follows the audio clock, so reporting the audio position [delayMs] later moves
- * the sound against the picture — positive delays make the sound come later, negative ones earlier.
+ * the sound against the picture — positive delays make the sound come later, negative ones earlier. Each look at the
+ * clock also tells [heard] which moment of the film (µs) is heard now (System.nanoTime's ns), before the delay.
  */
 @OptIn(UnstableApi::class)
-class DelayedAudioSink(sink: AudioSink, private val delayMs: () -> Int) : ForwardingAudioSink(sink) {
+class DelayedAudioSink(
+    sink: AudioSink,
+    private val delayMs: () -> Int,
+    private val heard: (atNs: Long, ptsUs: Long) -> Unit = { _, _ -> },
+) : ForwardingAudioSink(sink) {
+    // What the player adds to the film's times before handing them here (AudioSink.setOutputStreamOffsetUs).
+    @Volatile private var streamOffsetUs = 0L
+
+    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
+        streamOffsetUs = outputStreamOffsetUs
+        super.setOutputStreamOffsetUs(outputStreamOffsetUs)
+    }
+
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val position = super.getCurrentPositionUs(sourceEnded)
         if (position == AudioSink.CURRENT_POSITION_NOT_SET) return position
+        heard(System.nanoTime(), position - streamOffsetUs)
         return position + delayMs() * 1000L
     }
 

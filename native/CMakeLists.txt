@@ -83,9 +83,9 @@ if(ANDROID)
     # The name the app loads (NeuralInterpolator.kt).
     add_library(mediadroyd_neural SHARED
         jni/interpolator.cpp jni/platform_android.cpp jni/subtitles.cpp jni/fingerprint.cpp jni/text.cpp
-        jni/speech.cpp)
+        jni/speech.cpp jni/frame_times.cpp)
     target_link_libraries(mediadroyd_neural
-        mediadroyd_networks mediadroyd_subtitles mediadroyd_chromaprint whisper android -fopenmp -static-openmp)
+        mediadroyd_networks mediadroyd_subtitles mediadroyd_chromaprint whisper android EGL -fopenmp -static-openmp)
     # 16 KB pages, as Android 15 devices may use.
     target_link_options(mediadroyd_neural PRIVATE "-Wl,-z,max-page-size=16384")
 else()

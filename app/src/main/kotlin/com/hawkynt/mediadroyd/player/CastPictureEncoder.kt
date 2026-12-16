@@ -17,8 +17,10 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.hawkynt.mediadroyd.cast.AacLeadIn
 import com.hawkynt.mediadroyd.cast.CastPictureProfile
 import com.hawkynt.mediadroyd.cast.CastFragmentMuxer
+import com.hawkynt.mediadroyd.cast.CastLipSync
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.ArrayDeque
@@ -32,11 +34,15 @@ internal class CastPictureEncoder private constructor(
     private val surface: Surface,
     private val virtual: VirtualDisplay,
     private val fps: Int,
+    private val lipSync: CastLipSync,
     private val segment: (Segment) -> Unit,
     private val failure: (Exception) -> Unit,
 ) : AutoCloseable {
 
     private class Sample(val timeUs: Long, val bytes: ByteArray, val key: Boolean = false)
+
+    /** An encoded AAC frame on its way to the loopback's decoder; [last] ends the stream. */
+    private class Packet(val timeUs: Long, val bytes: ByteArray, val last: Boolean)
 
     class Segment(
         val muxer: CastFragmentMuxer,
@@ -54,6 +60,9 @@ internal class CastPictureEncoder private constructor(
     private var videoClockOffset: Long? = null
     private var firstVideoUs = -1L
     private var audioFrames = 0L
+
+    // The AAC encoder's lead-in (AacLeadIn): its sound is read that far ahead, so it decodes on time.
+    private var leadInUs = 0L
     @Volatile private var keyFrameWanted = false
     private var lastKeyUs = 0L
     private var keyAskedUs = 0L
@@ -86,10 +95,11 @@ internal class CastPictureEncoder private constructor(
     private fun encode() {
         var aac: MediaCodec? = null
         try {
-            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, AUDIO_HZ, 2).apply {
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, AUDIO_HZ, CHANNELS).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
             }
+            leadInUs = aacLeadInUs(format)
             val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).also { aac = it }
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
@@ -135,7 +145,8 @@ internal class CastPictureEncoder private constructor(
             (if (abs(sample.timeUs - now) > 10_000_000L) now - sample.timeUs else 0L)
                 .also { videoClockOffset = it }
         }
-        val time = sample.timeUs + offset
+        // Composed by the system; moved to when its own sound is stamped (CastLipSync).
+        val time = lipSync.stamp(sample.timeUs + offset)
         if (sample.key) lastKeyUs = System.nanoTime() / 1000L
         if (firstVideoUs < 0) {
             if (!sample.key) return
@@ -156,7 +167,7 @@ internal class CastPictureEncoder private constructor(
             if (index < 0) return
             val input = checkNotNull(encoder.getInputBuffer(index))
             input.clear()
-            input.put(sound.read(timeUs, AAC_FRAMES))
+            input.put(sound.read(timeUs + leadInUs, AAC_FRAMES))
             encoder.queueInputBuffer(index, 0, input.position(), timeUs, 0)
             audioFrames += AAC_FRAMES
         }
@@ -207,8 +218,99 @@ internal class CastPictureEncoder private constructor(
         }
     }
 
+    /** The lead-in of this device's AAC encoder in µs, measured with a click sent through it and back; 0 unmeasured. */
+    private fun aacLeadInUs(format: MediaFormat): Long {
+        val samples = runCatching { AacLeadIn.of(loopback(format, AacLeadIn.click(CHANNELS)), CHANNELS) }.getOrNull()
+        android.util.Log.i("MediaDroydCast", "AAC lead-in: ${samples ?: "not measured"} samples")
+        return samples?.let { AacLeadIn.micros(it, AUDIO_HZ) } ?: 0L
+    }
+
+    /** [pcm] (16-bit, interleaved) through an AAC encoder of [format] and a decoder of what it makes, back as PCM. */
+    private fun loopback(format: MediaFormat, pcm: ShortArray): ShortArray {
+        val bytes = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.nativeOrder())
+        bytes.asShortBuffer().put(pcm)
+        val frameBytes = CHANNELS * 2
+        val decoded = java.io.ByteArrayOutputStream()
+        val encoded = ArrayDeque<Packet>()
+        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        var decoder: MediaCodec? = null
+        try {
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            val info = MediaCodec.BufferInfo()
+            var sent = false
+            var encodedAll = false
+            var decodedAll = false
+            val deadline = System.nanoTime() + LOOPBACK_NS
+            while (!decodedAll && System.nanoTime() < deadline) {
+                if (!sent) {
+                    val index = encoder.dequeueInputBuffer(LOOPBACK_WAIT_US)
+                    if (index >= 0) {
+                        val input = checkNotNull(encoder.getInputBuffer(index))
+                        input.clear()
+                        val count = minOf(input.remaining() / frameBytes * frameBytes, bytes.remaining())
+                        val timeUs = bytes.position() / frameBytes * 1_000_000L / AUDIO_HZ
+                        input.put(bytes.duplicate().apply { limit(position() + count) })
+                        bytes.position(bytes.position() + count)
+                        sent = !bytes.hasRemaining()
+                        val flags = if (sent) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
+                        encoder.queueInputBuffer(index, 0, count, timeUs, flags)
+                    }
+                }
+                if (!encodedAll) {
+                    val index = encoder.dequeueOutputBuffer(info, LOOPBACK_WAIT_US)
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+                            configure(encoder.outputFormat, null, null, 0)
+                            start()
+                        }
+                    } else if (index >= 0) {
+                        val output = checkNotNull(encoder.getOutputBuffer(index))
+                        output.position(info.offset)
+                        output.limit(info.offset + info.size)
+                        val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && (info.size > 0 || end)) {
+                            encoded += Packet(info.presentationTimeUs, copy(output), end)
+                        }
+                        encoder.releaseOutputBuffer(index, false)
+                        encodedAll = end
+                    }
+                }
+                val reader = decoder ?: continue
+                encoded.peekFirst()?.let { next ->
+                    val index = reader.dequeueInputBuffer(LOOPBACK_WAIT_US)
+                    if (index >= 0) {
+                        val input = checkNotNull(reader.getInputBuffer(index))
+                        input.clear()
+                        input.put(next.bytes)
+                        val flags = if (next.last) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
+                        reader.queueInputBuffer(index, 0, next.bytes.size, next.timeUs, flags)
+                        encoded.pollFirst()
+                    }
+                }
+                val index = reader.dequeueOutputBuffer(info, LOOPBACK_WAIT_US)
+                if (index >= 0) {
+                    val output = checkNotNull(reader.getOutputBuffer(index))
+                    output.position(info.offset)
+                    output.limit(info.offset + info.size)
+                    decoded.write(copy(output))
+                    reader.releaseOutputBuffer(index, false)
+                    decodedAll = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                }
+            }
+        } finally {
+            release(encoder)
+            decoder?.let(::release)
+        }
+        val raw = ByteBuffer.wrap(decoded.toByteArray()).order(ByteOrder.nativeOrder()).asShortBuffer()
+        return ShortArray(raw.remaining()).also { raw.get(it) }
+    }
+
     companion object {
         private const val AUDIO_HZ = 48_000
+        private const val CHANNELS = 2
+        private const val LOOPBACK_NS = 2_000_000_000L
+        private const val LOOPBACK_WAIT_US = 2_000L
         private const val AAC_FRAMES = 1024
         private const val KEY_EVERY_US = 1_000_000L
         private const val DISPLAY_FLAGS =
@@ -217,6 +319,7 @@ internal class CastPictureEncoder private constructor(
         fun create(
             context: Context,
             target: CastDevices.Device,
+            lipSync: CastLipSync,
             segment: (Segment) -> Unit,
             failure: (Exception) -> Unit,
         ): CastPictureEncoder {
@@ -261,7 +364,7 @@ internal class CastPictureEncoder private constructor(
                 } else {
                     manager.createVirtualDisplay(name, profile.width, profile.height, 160, input, DISPLAY_FLAGS)
                 }
-                return CastPictureEncoder(codec, input, checkNotNull(virtual), profile.fps, segment, failure)
+                return CastPictureEncoder(codec, input, checkNotNull(virtual), profile.fps, lipSync, segment, failure)
             } catch (problem: Exception) {
                 release(codec)
                 input?.release()

@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.view.Display
 import com.hawkynt.mediadroyd.cast.CastFormats
 import com.hawkynt.mediadroyd.cast.CastLink
+import com.hawkynt.mediadroyd.cast.CastLipSync
 import com.hawkynt.mediadroyd.cast.CastServer
 import com.hawkynt.mediadroyd.cast.CastSession
 import com.hawkynt.mediadroyd.cast.WebVtt
@@ -44,6 +45,9 @@ class PhoneCasting(
 
     /** The presentation sent to the receiver when casting the processed picture. */
     val renderedDisplay: Display? get() = rendered?.display
+
+    /** The rendered cast's lip sync while one runs (CastLipSync); the picture stage reports to it. */
+    val lipSync: CastLipSync? get() = rendered?.lipSync
 
     /** Detaches the video from the encoder display before it is released. */
     var releaseRenderedPicture: (() -> Unit)? = null
