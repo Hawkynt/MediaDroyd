@@ -15,7 +15,10 @@ import kotlin.math.pow
  * it (a picture with true blacks keeps them). A middle (the mean, once stretched) below [DARK_MIDDLE] is lifted to it
  * by gamma, one above [LIGHT_MIDDLE] lowered to it, by at most [MOST_GAMMA] either way. Colour: the grey world — the
  * mean of the mid-tones (neither near black nor near white) is taken for a grey, and the temperature and tint found
- * whose white balance (ColourBalance.whiteMatrix) brings it nearest neutral.
+ * whose white balance (ColourBalance.whiteMatrix) brings it nearest neutral; of that, [CAST_SHARE] is applied, the
+ * temperature moved by at most [MOST_KELVIN] and the tint by [MOST_TINT]. Cartoons and night scenes are coloured on
+ * purpose, and the grey world takes a warm-lit scene for a cast: tried on 80s cartoons, the whole correction turned
+ * a fire-lit cell cold and orange hair salmon, so only part of it is taken.
  */
 object AutoColour {
     /** The correction found: the sliders it sets, left as they are where [None]. */
@@ -40,10 +43,19 @@ object AutoColour {
     const val MOST_CONTRAST = 1.6f
 
     /** The most gamma lifts a dark middle (and its inverse, lowers a light one). */
-    const val MOST_GAMMA = 1.4f
+    const val MOST_GAMMA = 1.25f
 
-    /** A middle darker than this is lifted to it. */
-    const val DARK_MIDDLE = 0.4f
+    /** The share of the grey world's correction taken. */
+    const val CAST_SHARE = 0.5f
+
+    /** The most the temperature is moved from D65, in kelvin. */
+    const val MOST_KELVIN = 1500f
+
+    /** The most the tint is moved. */
+    const val MOST_TINT = 0.3f
+
+    /** A middle darker than this is lifted to it: only a truly dark picture; a night scene is meant to be dark. */
+    const val DARK_MIDDLE = 0.3f
 
     /** A middle lighter than this is lowered to it. */
     const val LIGHT_MIDDLE = 0.6f
@@ -109,11 +121,14 @@ object AutoColour {
             else -> 1f
         }.coerceIn(1f / MOST_GAMMA, MOST_GAMMA)
 
-        val (temperature, tint) = if (midCount == 0L) {
+        val (found, foundTint) = if (midCount == 0L) {
             ColourBalance.D65_KELVIN to 0f
         } else {
             neutral(DoubleArray(3) { mid[it] / midCount })
         }
+        val d65 = ColourBalance.D65_KELVIN
+        val temperature = d65 + ((found - d65) * CAST_SHARE).coerceIn(-MOST_KELVIN, MOST_KELVIN)
+        val tint = (foundTint * CAST_SHARE).coerceIn(-MOST_TINT, MOST_TINT)
         return Correction(
             brightness = (shift * 255f / PictureAdjustment.BRIGHTNESS_SPAN).coerceIn(-1f, 1f),
             contrast = contrast,

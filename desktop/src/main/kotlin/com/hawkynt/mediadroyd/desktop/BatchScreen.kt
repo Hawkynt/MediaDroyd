@@ -147,6 +147,7 @@ fun BatchScreen(batching: DesktopBatching, onBack: () -> Unit) {
             OutlinedButton(onClick = { pickFiles()?.let(batching::add) }) { Text("Add files…") }
             if (running) {
                 Button(onClick = batching::stop) { Text("Stop") }
+                OutlinedButton(onClick = { batching.progressShown = true }) { Text("Show progress") }
             } else {
                 Button(
                     onClick = batching::start,

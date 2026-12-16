@@ -83,6 +83,16 @@ class Film {
         }
     }
 
+    /**
+     * The video has ended: the pictures of the cycle under way, as matched (none dropped — an unfinished cycle is not
+     * judged), and the last one taken, which no next picture matched.
+     */
+    fun finish(): List<MediaReader.Picture> {
+        val left = cycle.toList() + listOfNotNull(pictures.lastOrNull())
+        reset()
+        return left
+    }
+
     // The time between two pictures, from their stamps; NTSC's where they carry none.
     private fun intervalNs(cur: MediaReader.Picture, next: MediaReader.Picture): Long =
         (next.ptsMs - cur.ptsMs).takeIf { it > 0 }?.let { it * 1_000_000L } ?: (DEFAULT_FRAME_MS * 1_000_000L)

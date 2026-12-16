@@ -585,21 +585,27 @@ details, Files, Settings and the player — are shared (`:ui`, Compose Multiplat
 - **Batch converter** (desktop only): the sidebar's Convert opens it; video files dropped onto it, or picked (a folder
   brings every video in it), queue up, each converted in turn into a new Matroska file beside the original — `Name
   (MediaDroyd).mkv`, a number added where that exists —, the original never touched. What a batch does is chosen once
-  for all its files, any mix of: deinterlace (any the preparation bakes in: YADIF, BWDIF, Greedy, TomsMoComp, MC Smooth,
-  Adaptive by their CPU references, Bob and Blend by their lines), denoise (the stage's edge-preserving filter, light,
-  medium or strong), auto-correct (levels and colour measured from twelve frames spread over the film: the darkest and
-  lightest half percent stretched towards the whole range by up to 1.6 times, the room left shared out as the picture
-  had it, a middle darker than 40 % or lighter than 60 % brought to it by gamma within 1.4 either way, and a colour cast
-  set right by the grey world of its mid-tones through temperature and tint — `AutoColour` in `:core:player`), smooth
-  motion (an in-between network: RIFE, IFRNet, DAIN, XVFI, CAIN, FLAVR, doubling the frame rate) and upscale (a neural
-  upscaler: waifu2x, Real-CUGAN, RealSR, Real-ESRGAN, any of their models; a network the app does not carry is fetched
-  before the batch starts). In that order: deinterlaced first, cleaned and corrected on the picture stage, then the
-  in-betweens made and every picture enlarged — the preparation's own chain (Prepared ahead), its encoder (FFmpeg: x264
-  or OpenH264, SVT-AV1 beyond 4096 × 2304, a tenth of a bit per pixel shown) and the original's sound and subtitles
-  copied in. The list shows each file's progress, the file made, or why it failed; a file can be taken off the list
-  before it runs, and a running batch stopped, which throws away only the file it was on. A batch with nothing chosen
-  does not start. The list and the choices last while the app runs; `MEDIADROYD_SHOW=convert` starts the app on the
-  converter with the files on its command line listed.
+  for all its files, any mix of: deinterlace (Film, the player's own pulldown undoing — telecined 30 fps back to its 24
+  film pictures a second, PAL's 2:2 woven whole —, or any the preparation bakes in: YADIF, BWDIF, Greedy, TomsMoComp, MC
+  Smooth, Adaptive by their CPU references, Bob and Blend by their lines), denoise (the stage's edge-preserving filter,
+  light, medium or strong), auto-correct (levels and colour measured from twelve frames spread over the film: the
+  darkest and lightest half percent stretched towards the whole range by up to 1.6 times, the room left shared out as
+  the picture had it, a middle darker than 30 % or lighter than 60 % brought to it by gamma within 1.25 either way, and
+  a colour cast set right by the grey world of its mid-tones through temperature and tint — half of what it finds, at
+  most 1500 K and a third of the tint, since cartoons and night scenes are coloured on purpose — `AutoColour` in
+  `:core:player`), smooth motion (an in-between network: RIFE, IFRNet, DAIN, XVFI, CAIN, FLAVR, doubling the frame rate)
+  and upscale (a neural upscaler: waifu2x, Real-CUGAN, RealSR, Real-ESRGAN, any of their models; a network the app does
+  not carry is fetched before the batch starts). In that order: deinterlaced first, cleaned and corrected on the picture
+  stage, then the in-betweens made and every picture enlarged — the preparation's own chain (Prepared ahead), its
+  encoder (FFmpeg: x264 or OpenH264, SVT-AV1 beyond 4096 × 2304, a tenth of a bit per pixel shown) and the original's
+  sound and subtitles copied in. While a batch runs, a progress window of its own shows the file under way and its place
+  in the batch, how far it is, its speed in frames a second over the last five seconds, the time taken and the time left
+  (the time so far stretched over the film still to come), and the newest picture read beside the newest converted,
+  twice a second; closed, it leaves the batch running, and the converter's Show progress opens it again. The list shows
+  each file's progress, the file made, or why it failed; a file can be taken off the list before it runs, and a running
+  batch stopped, which throws away only the file it was on. A batch with nothing chosen does not start. The list and the
+  choices last while the app runs; `MEDIADROYD_SHOW=convert` starts the app on the converter with the files on its
+  command line listed.
 - On X11 (XWayland under Wayland) the window offers and answers EWMH's `_NET_WM_PING`, which Java's AWT does not, so a
   window manager that asks whether a used window is still there — TileWin, on wlroots — never greys it out as not
   responding; AWT's X11 toolkit is reached for it by reflection, `java.desktop` opened to the app (`X11Ping`).

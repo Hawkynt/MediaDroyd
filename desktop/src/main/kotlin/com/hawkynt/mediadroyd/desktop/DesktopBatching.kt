@@ -7,6 +7,7 @@ import com.hawkynt.mediadroyd.engine.desktop.DesktopBatch
 import com.hawkynt.mediadroyd.engine.desktop.DesktopNeural
 import com.hawkynt.mediadroyd.engine.desktop.DesktopPrepare
 import com.hawkynt.mediadroyd.engine.desktop.NeuralPrepareSteps
+import com.hawkynt.mediadroyd.player.BatchProgress
 import com.hawkynt.mediadroyd.player.BatchQueue
 import com.hawkynt.mediadroyd.player.BatchRunner
 import com.hawkynt.mediadroyd.player.BatchSettings
@@ -39,6 +40,17 @@ class DesktopBatching(folder: File) {
     var status by mutableStateOf<String?>(null)
         private set
 
+    /** The file under way and how far it is, for the progress window; null between files. */
+    var current by mutableStateOf<Pair<BatchQueue.Item, BatchProgress?>?>(null)
+        private set
+
+    /** What the batch under way does: the settings it started with. */
+    var batchSettings by mutableStateOf(BatchSettings())
+        private set
+
+    /** Whether the progress window is open; it opens with every batch started and can be closed meanwhile. */
+    var progressShown by mutableStateOf(false)
+
     @Volatile
     private var stopAsked = false
 
@@ -52,8 +64,10 @@ class DesktopBatching(folder: File) {
     fun start() {
         if (running || settings.isEmpty) return
         running = true
+        progressShown = true
         stopAsked = false
         val chosen = settings
+        batchSettings = chosen
         Thread({
             try {
                 val missing = fetchNetworks(chosen)
@@ -67,6 +81,7 @@ class DesktopBatching(folder: File) {
                     convert(item, chosen)
                 }
             } finally {
+                current = null
                 running = false
             }
         }, "batch-convert").apply {
@@ -84,16 +99,12 @@ class DesktopBatching(folder: File) {
 
     private fun convert(item: BatchQueue.Item, chosen: BatchSettings) {
         val out = BatchSettings.output(File(item.location))
-        var shown = -1
         update(item.id, BatchQueue.State.Running(0f))
+        current = item to null
         val state = try {
-            runner.convert(item.location, chosen, out) { fraction ->
-                // A hundred steps at most: the list redraws as rarely as it shows a change.
-                val step = (fraction * 100).toInt()
-                if (step != shown) {
-                    shown = step
-                    update(item.id, BatchQueue.State.Running(fraction))
-                }
+            runner.convert(item.location, chosen, out) { progress ->
+                current = item to progress
+                update(item.id, BatchQueue.State.Running(progress.fraction))
             }
             BatchQueue.State.Done(out.path)
         } catch (e: BatchRunner.Stopped) {

@@ -56,7 +56,8 @@ class BatchConversionTest {
     @Test
     fun `only deinterlacers with a CPU reference, and only the networks, are offered`() {
         assertTrue(PictureAdjustment.Deinterlace.BWDIF in BatchSettings.deinterlacers)
-        assertFalse(PictureAdjustment.Deinterlace.FILM in BatchSettings.deinterlacers)
+        assertTrue(PictureAdjustment.Deinterlace.FILM in BatchSettings.deinterlacers)
+        assertFalse(PictureAdjustment.Deinterlace.AUTO in BatchSettings.deinterlacers)
         assertFalse(PictureAdjustment.Deinterlace.OFF in BatchSettings.deinterlacers)
         assertTrue(BatchSettings.interpolations.all { it.isNeural })
     }
@@ -92,7 +93,11 @@ class BatchConversionTest {
     }
 
     /** A video of [frames] frames 40 ms apart, mid grey, 8 × 6. */
-    private inner class FakeMedia(val frames: Int = 10, val failStage: Boolean = false) : BatchMedia {
+    private inner class FakeMedia(
+        val frames: Int = 10,
+        val failStage: Boolean = false,
+        val hasFilm: Boolean = true,
+    ) : BatchMedia {
         val written = mutableListOf<PrepareFrame>()
         val staged = mutableListOf<PictureAdjustment>()
         var joined: Triple<List<File>, String, File>? = null
@@ -136,6 +141,19 @@ class BatchConversionTest {
             out.writeText("film")
         }
 
+        /** Film as a stand-in: of every five pictures the fifth dropped; what is left over let out at the end. */
+        override fun film(): BatchFilm? = if (!hasFilm) null else object : BatchFilm {
+            val cycle = mutableListOf<PrepareFrame>()
+
+            override fun add(frame: PrepareFrame): List<PrepareFrame> {
+                cycle += frame
+                if (cycle.size < 5) return emptyList()
+                return cycle.take(4).also { cycle.clear() }
+            }
+
+            override fun finish(): List<PrepareFrame> = cycle.toList().also { cycle.clear() }
+        }
+
         override fun stage(picture: PictureAdjustment): BatchStage? = if (failStage) null else object : BatchStage {
             override fun process(frame: PrepareFrame): PrepareFrame {
                 staged += picture
@@ -155,7 +173,7 @@ class BatchConversionTest {
             "/v/film.mkv",
             BatchSettings(denoise = BatchSettings.Denoise.LIGHT, upscaler = realsr),
             out,
-        ) { progress += it }
+        ) { progress += it.fraction }
         assertEquals(10, media.written.size)
         assertTrue(media.written.all { it.width == 16 && it.height == 12 })
         assertEquals(10, media.staged.size)
@@ -204,10 +222,32 @@ class BatchConversionTest {
         val out = File(temp.root, "out.mkv")
         val runner = BatchRunner(media)
         val e = runCatching {
-            runner.convert("/v/film.mkv", BatchSettings(upscaler = realsr), out) { if (it > 0.2f) runner.stop() }
+            runner.convert("/v/film.mkv", BatchSettings(upscaler = realsr), out) { runner.stop() }
         }.exceptionOrNull()
         assertTrue(e is BatchRunner.Stopped)
         assertFalse(out.exists())
         assertNull(media.joined)
+    }
+
+    @Test
+    fun `film undoes the pulldown before the rest, keeping what is left at the end`() {
+        val media = FakeMedia(frames = 12)
+        val settings = BatchSettings(deinterlace = PictureAdjustment.Deinterlace.FILM, denoise = BatchSettings.Denoise.LIGHT)
+        assertNull("film is not the preparation's deinterlacing", settings.before)
+        BatchRunner(media).convert("/v/film.mkv", settings, File(temp.root, "o.mkv")) {}
+        // Two cycles of five keep four each; the two left over are kept.
+        assertEquals(10, media.written.size)
+        assertEquals(10, media.staged.size)
+    }
+
+    @Test
+    fun `film where the platform has none fails the file`() {
+        val media = FakeMedia(hasFilm = false)
+        val out = File(temp.root, "o.mkv")
+        val e = runCatching {
+            BatchRunner(media).convert("/v/film.mkv", BatchSettings(deinterlace = PictureAdjustment.Deinterlace.FILM), out) {}
+        }.exceptionOrNull()
+        assertTrue(e is PrepareFailed)
+        assertFalse(out.exists())
     }
 }

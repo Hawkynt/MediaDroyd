@@ -72,4 +72,24 @@ class DesktopBatchTest {
         assertEquals(before.width, after.width)
         assertNotEquals(before.rgba.toList(), after.rgba.toList())
     }
+
+    @Test
+    fun `a telecined clip has its pulldown undone, four pictures of every five kept`() {
+        // 3 s of 23.976 fps test pattern telecined 3:2 to 29.97 (FFmpeg's telecine filter, top field first): 90 frames.
+        val telecined = File(requireNotNull(javaClass.getResource("/telecined.mkv")).toURI()).path
+        val out = File(folder.root, "telecined (MediaDroyd).mkv")
+        BatchRunner(DesktopBatch()).convert(
+            telecined,
+            BatchSettings(deinterlace = PictureAdjustment.Deinterlace.FILM),
+            out,
+        ) {}
+        var pictures = 0
+        MediaReader(out.path, decoders = emptyList()).use { reader ->
+            while (true) {
+                (reader.read() ?: break) as? MediaReader.Picture ?: continue
+                pictures++
+            }
+        }
+        assertEquals(72.0, pictures.toDouble(), 3.0)
+    }
 }
