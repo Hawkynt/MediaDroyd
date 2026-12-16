@@ -297,12 +297,20 @@ class StateStore(private val file: StateFile, private val watcher: StateWatcher 
     /** The correction [videoPath] keeps for itself, if any. */
     fun ownPictureOf(videoPath: String): PictureAdjustment? = data.picture[videoPath]?.let(::adjustmentOf)
 
-    /** The station logo hidden for [videoPath]'s show, or null. */
-    fun logoFor(videoPath: String): LogoMask? = data.logos[showOf(videoPath)]?.let {
-        runCatching {
-            LogoMask(LogoMask.Corner.valueOf(it.corner), it.size, LogoMask.Mode.valueOf(it.mode))
+    /**
+     * The station logo hidden for [videoPath]'s show, or null: the show's own choice — Off kept as [OFF] where the
+     * household takes logos out by themselves —, else the household's (LogoMask's Auto, settings' logoAuto).
+     */
+    fun logoFor(videoPath: String): LogoMask? {
+        val own = data.logos[showOf(videoPath)] ?: return householdLogo()
+        if (own.mode == OFF) return null
+        return runCatching {
+            LogoMask(LogoMask.Corner.valueOf(own.corner), own.size, LogoMask.Mode.valueOf(own.mode))
         }.getOrNull()
     }
+
+    /** What a show without a choice of its own has: Auto where the household takes logos out by themselves. */
+    private fun householdLogo(): LogoMask? = if (data.settings.logoAuto) LogoMask.AUTO else null
 
     /** Remembers [logo] (none: null) for [videoPath]'s show, every video in its folder. */
     fun saveLogo(videoPath: String, logo: LogoMask?) {
@@ -310,11 +318,14 @@ class StateStore(private val file: StateFile, private val watcher: StateWatcher 
         save()
     }
 
+    // What the household gives anyway is not kept for the show, so it follows the household's switch.
     private fun keepLogo(videoPath: String, logo: LogoMask?) {
-        if (logo == null) {
-            data.logos.remove(showOf(videoPath))
-        } else {
-            data.logos[showOf(videoPath)] = LogoOverride(logo.corner.name, logo.size, logo.mode.name)
+        val household = householdLogo()
+        when {
+            logo?.mode == household?.mode && (logo == null || logo.mode == LogoMask.Mode.AUTO) ->
+                data.logos.remove(showOf(videoPath))
+            logo == null -> data.logos[showOf(videoPath)] = LogoOverride(LogoMask.Corner.TOP_LEFT.name, 0f, OFF)
+            else -> data.logos[showOf(videoPath)] = LogoOverride(logo.corner.name, logo.size, logo.mode.name)
         }
     }
 
@@ -420,6 +431,9 @@ class StateStore(private val file: StateFile, private val watcher: StateWatcher 
     }
 
     companion object {
+        /** A show's logo set to Off where the household takes logos out by themselves (see logoFor). */
+        private const val OFF = "OFF"
+
         /** How long a video has to play before it is worth continuing: three minutes (see [saveResume]). */
         const val MIN_PLAYED_MS = 180_000L
 

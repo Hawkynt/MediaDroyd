@@ -241,6 +241,7 @@ data class Settings(
     var upscalerStrength: Float = 1f,         // 0..1, how much of the upscaler shows over plain scaling
     var deband: Float = 0f,                   // 0 (off) .. 1, gradients' 8-bit steps smoothed
     var cropBlackBars: Boolean = true,        // letterbox and pillarbox bars found as it plays and cropped (AutoCrop)
+    var logoAuto: Boolean = false,            // station logos found and taken out by themselves (LogoMask's Auto)
     var chroma: String = "BILINEAR",          // PictureAdjustment.Chroma name, the colour's upscaling
     var upscalerModel: String = "",           // the upscaler's model by its id (NeuralEnlarging.models), "" its default
     var upscalerTta: Boolean = false,         // the upscaler's network run eight ways

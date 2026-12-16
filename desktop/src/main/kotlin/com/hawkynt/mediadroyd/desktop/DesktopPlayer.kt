@@ -73,9 +73,11 @@ import com.hawkynt.mediadroyd.engine.MediaRequest
 import com.hawkynt.mediadroyd.engine.PlaybackTuning
 import com.hawkynt.mediadroyd.engine.Track
 import com.hawkynt.mediadroyd.engine.desktop.DesktopPlaybackEngine
+import com.hawkynt.mediadroyd.engine.desktop.LiveLogoRemoval
 import com.hawkynt.mediadroyd.engine.desktop.MediaReader
 import com.hawkynt.mediadroyd.player.AssPicture
 import com.hawkynt.mediadroyd.player.AutoCrop
+import com.hawkynt.mediadroyd.player.LogoMask
 import com.hawkynt.mediadroyd.player.ChromaShift
 import com.hawkynt.mediadroyd.player.VhsEdges
 import com.hawkynt.mediadroyd.player.PictureAdjustment
@@ -315,6 +317,14 @@ fun DesktopPlayer(
     val evenFrames = remember { EvenFrames(store.state.data.settings, refreshMatcher) }
     // The monitor's own mode back once the player closes.
     DisposableEffect(refreshMatcher) { onDispose { refreshMatcher?.restore() } }
+    // The station logo found by itself and taken out as the film is decoded (LogoMask's Auto, LiveLogoRemoval).
+    val logoRemoval = remember { java.util.concurrent.atomic.AtomicReference<LiveLogoRemoval?>() }
+    DisposableEffect(logoRemoval) {
+        onDispose {
+            engine.pictureFilter = null
+            logoRemoval.getAndSet(null)?.close()
+        }
+    }
     LaunchedEffect(Unit) {
         var lastShown: Any? = null
         var lastLook: Any? = null
@@ -333,6 +343,7 @@ fun DesktopPlayer(
         var edgesVideo: String? = null
         var edgesSampleMs = 0L
         var lastSampleMs = 0L
+        var logoVideo: String? = null
         var crop: PictureCrop? = null
         var staged: MediaReader.Picture? = null
         var drawn = AssPicture.EMPTY
@@ -416,6 +427,21 @@ fun DesktopPlayer(
                 val fit = state.fit
                 val raw = moment.shown
                 val nowMs = System.currentTimeMillis()
+                // The station logo found by itself (Auto): looked for afresh for every video it is chosen for.
+                val logoFor = engine.openedPath.takeIf { chosen.logo?.mode == LogoMask.Mode.AUTO }
+                if (logoFor != logoVideo) {
+                    logoVideo = logoFor
+                    engine.pictureFilter = null
+                    logoRemoval.getAndSet(null)?.close()
+                    if (logoFor != null) {
+                        val removal = LiveLogoRemoval(
+                            { MediaReader(logoFor, places.playable(logoFor), decoders = emptyList()) },
+                            { engine.positionMs },
+                        )
+                        logoRemoval.set(removal)
+                        engine.pictureFilter = removal::filter
+                    }
+                }
                 if (engine.openedPath != chromaVideo || !chosen.chromaShiftAuto) {
                     chromaVideo = engine.openedPath
                     chromaAuto.restart()
@@ -873,6 +899,7 @@ fun DesktopPlayer(
         override val speedFactor get() = evenFrames.speedFactor
         override val pictureCheck = check
         override val colorizers = offeredColorizers
+        override val logoAuto = true
         override val neuralModels = DesktopNeuralModels
         override val overlayPlace = Modifier.offset { IntOffset(drift.first, drift.second) }
             .padding(top = 72.dp, start = 12.dp)

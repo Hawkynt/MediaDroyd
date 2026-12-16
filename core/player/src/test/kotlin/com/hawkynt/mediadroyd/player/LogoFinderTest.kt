@@ -216,6 +216,27 @@ class LogoFinderTest {
     }
 
     @Test
+    fun `the median of nine without sorting them is the sorted fifth`() {
+        val random = Random(7)
+        repeat(20_000) {
+            val v = IntArray(9) { random.nextInt(256) }
+            val sorted = v.sorted()
+            assertEquals(sorted[4], LogoMap.medianOf9(v.copyOf()))
+        }
+    }
+
+    @Test
+    fun `quick, frame after frame, the blend catches up with the full one within a second of frames`() {
+        val map = LogoFinder.find(List(300) { plated(it) })!!
+        val full = map.fill(plated(301, alpha = 0.55f))
+        var quick = full
+        repeat(25) { quick = map.fill(plated(301, alpha = 0.55f), quick = true) }
+        var worst = 0
+        for (i in full.rgba.indices) worst = maxOf(worst, abs((full.rgba[i].toInt() and 255) - (quick.rgba[i].toInt() and 255)))
+        assertTrue("worst $worst", worst <= 3)
+    }
+
+    @Test
     fun `a small mark out on its own is no logo, even where it never moves`() {
         val frames = List(60) { i ->
             val f = scene(i)

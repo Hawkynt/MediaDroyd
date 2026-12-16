@@ -29,6 +29,21 @@ data class LogoMask(val corner: Corner, val size: Float, val mode: Mode) {
         BLUR("Blur", "The logo filled in from the picture around it (FFmpeg's delogo)."),
         GREY("Grey", "The logo's corner greyed out: calm, and nothing of the logo left."),
         DIM("Dim", "The logo held no brighter than the picture around it: its glow gone, the picture's detail kept."),
+
+        /**
+         * Found by itself and taken out as the film plays (LiveLogos): no corner or size to pick — offered where the
+         * platform runs it.
+         */
+        AUTO("Auto", "Found by itself as the film plays and taken out of the picture; what it hid comes back."),
+        ;
+
+        /** Whether this hides a chosen rectangle (the stage's pass), rather than a logo found by itself. */
+        val hidesRectangle: Boolean get() = this != AUTO
+
+        companion object {
+            /** The ways of hiding a chosen rectangle. */
+            val rectangles: List<Mode> get() = entries.filter { it.hidesRectangle }
+        }
     }
 
     /**
@@ -44,6 +59,9 @@ data class LogoMask(val corner: Corner, val size: Float, val mode: Mode) {
     }
 
     companion object {
+        /** The logo found by itself (Mode.AUTO): no corner or size of its own. */
+        val AUTO = LogoMask(Corner.TOP_LEFT, 0.15f, Mode.AUTO)
+
         const val MIN_SIZE = 0.05f
         const val MAX_SIZE = 0.4f
 
