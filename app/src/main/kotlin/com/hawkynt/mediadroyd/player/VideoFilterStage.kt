@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
 import androidx.media3.decoder.VideoDecoderOutputBuffer
+import com.hawkynt.mediadroyd.cast.CastLipSync
 import com.hawkynt.mediadroyd.shaders.Shaders
 import com.hawkynt.mediadroyd.stage.Colouring
 import com.hawkynt.mediadroyd.stage.Conversion
@@ -623,7 +624,44 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
             handler.removeCallbacks(snapshotTimeout)
             take(runCatching { readWindow() }.getOrNull())
         }
+        val sync = if (contentNs >= 0) lipSync() else null
+        if (sync != null && timedWindow == null) timedWindow = FrameTimes.start(display, window)
+        if (sync != null && timedWindow == true) {
+            val frame = FrameTimes.next(display, window)
+            if (frame >= 0) untimed.addLast(longArrayOf(frame, contentNs))
+        }
+        contentNs = -1L
         EGL14.eglSwapBuffers(display, window)
+        if (sync != null && timedWindow == true) reportTaken(sync)
+    }
+
+    /**
+     * The rendered cast's lip sync while one runs (CastLipSync): told for each new picture when the system took it for
+     * a composition and which moment of the film it shows.
+     */
+    @Volatile
+    var lipSync: () -> CastLipSync? = { null }
+
+    // The film's moment the picture about to be swapped shows, on the clock frames are released by; -1 for none new.
+    private var contentNs = -1L
+
+    // Whether the window collects frame timestamps (FrameTimes); null not asked yet.
+    private var timedWindow: Boolean? = null
+
+    // Pictures swapped whose time taken is not known yet: their frame id and the film's moment they show.
+    private val untimed = ArrayDeque<LongArray>()
+
+    /** Tells [sync] about the pictures whose time taken is known now, in the order drawn; forgets ones never taken. */
+    private fun reportTaken(sync: CastLipSync) {
+        while (untimed.size > MAX_UNTIMED) untimed.removeFirst()
+        val waiting = untimed.iterator()
+        while (waiting.hasNext()) {
+            val (frame, content) = waiting.next()
+            val taken = FrameTimes.latched(display, window, frame)
+            if (taken == FrameTimes.PENDING) continue
+            waiting.remove()
+            if (taken > 0) sync.drawn(taken, content)
+        }
     }
 
     /** A picture read back from the window: RGBA rows from the bottom, as OpenGL reads them. */
@@ -1352,6 +1390,8 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
             window = EGL14.EGL_NO_SURFACE
         }
         windowSurface = null
+        timedWindow = null
+        untimed.clear()
     }
 
     /** One decoded frame through the filters onto the output; [redraw] repeats the last one. */
@@ -1391,6 +1431,7 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         latencyFrames = deinterlaceFrames
         output(source, source.width, source.height, picture)
         if (!redraw) EGLExt.eglPresentationTimeANDROID(display, window, shownAt)
+        if (!redraw) contentNs = shownAt - deinterlaceLatencyMs * 1_000_000L
         swap()
         // On screen at the refresh it is meant for; the clock once drawing is done wanders by milliseconds.
         if (!redraw) statistics?.pictureShown(shownAt)
@@ -1401,6 +1442,29 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         }
     }
 
+    /**
+     * The film's moment a blended picture shows, as a release time: a mix of two frames is the moment between their
+     * release times as far as the weight goes. Through a network's in-between or along the motion vectors, the
+     * refresh's own moment less the frames the picture runs behind (see latencyFrames). -1: none known yet.
+     */
+    private fun blendMoment(
+        picture: PictureAdjustment,
+        kept: Int,
+        later: Int,
+        weight: Float,
+        throughNetwork: Boolean,
+        alongMotion: Boolean,
+        frameTimeNanos: Long,
+    ): Long {
+        val deinterlacedNs = deinterlaceLatencyMs * 1_000_000L
+        if (kept >= 2 && !throughNetwork && !alongMotion && !picture.interpolation.isMotionCompensated) {
+            val from = keptDue[later - 1]
+            return from + (weight * (keptDue[later] - from)).toLong() - deinterlacedNs
+        }
+        if (blendTimeline.intervalNs <= 0) return -1L
+        return frameTimeNanos - (latencyFrames * blendTimeline.intervalNs).toLong()
+    }
+
     /** The second field of the frame on screen, rebuilt from it and the frame after it. */
     private fun drawSecondField() {
         val picture = filters
@@ -1408,6 +1472,7 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         val (width, height) = eyeSize()
         val source = filtered(picture, width, height, fresh = false, secondField = true)
         output(source, source.width, source.height, picture)
+        contentNs = shownAt + frameIntervalNs / 2 - deinterlaceLatencyMs * 1_000_000L
         swap()
         statistics?.pictureShown(shownAt + frameIntervalNs / 2)
     }
@@ -2555,6 +2620,7 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
             finishing.blend(previousPicture, currentPicture, mixed, weight)
         }
         output(mixed, width, height, picture.copy(sharpness = 0f, clarity = 0f))
+        contentNs = blendMoment(picture, kept, later, weight, rifeSlot >= 0, alongMotion, frameTimeNanos)
         swap()
         // A new picture when the pair or the mix changed.
         val blendKey = keptAt[later] * 4099 + (weight * 1024).toLong()
@@ -3178,6 +3244,9 @@ class VideoFilterStage : androidx.media3.exoplayer.video.VideoDecoderOutputBuffe
         /** A frame's own time further from its arrival than this is no time to go by (a stale or missing stamp). */
         private const val DUE_WITHIN_NS = 500_000_000L
         private const val MAX_LATENCY_MS = 100
+
+        /** Pictures waiting for their time taken; older ones were never taken. */
+        private const val MAX_UNTIMED = 16
 
         /** How long a snapshot waits for a picture drawn before it gives up. */
         private const val SNAPSHOT_WAIT_MS = 1_000L

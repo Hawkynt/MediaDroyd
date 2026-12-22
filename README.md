@@ -400,7 +400,15 @@ and denoised. How the networks are checked on a desktop:
   hour played without a stall takes a second off it again, down to six. The Chromecast may end the faster play a
   little earlier itself. The sound in the stream is stamped with the moment the phone itself would play it — its
   whole queue counted, which on a Galaxy S20 holds two thirds of a second — so picture and sound reach the TV
-  together.
+  together. The AAC encoder's lead-in (its priming, 2048 samples on the phones and tablets tried, 43 ms) is measured
+  once when the cast starts — a click run through the encoder and back through the decoder — and the sound read that
+  much ahead. Each picture is stamped with the moment its own sound is heard: the system tells when it took each
+  drawn picture for the cast display (EGL_ANDROID_get_frame_timestamps), the stage which moment of the film that
+  picture shows — a blended one the moment between its two frames as far as the mix goes —, the player when each
+  frame was due and when each moment of the sound was heard; the difference, its median over two seconds of pictures,
+  moves every picture's stamp, a quarter of a millisecond a picture at most once it has settled. Measured on the
+  stream the Chromecast receives (a tablet casting an episode, sound and picture each matched to the original
+  file), they stay within six milliseconds of each other at 1× and at 1.75×, where they were 106 and 85 ms apart.
 - **Play original file on …** in the Cast menu serves supported files by byte range for Google’s Default Media
   Receiver to decode. This uses the Chromecast’s own picture and timing and sends compatible subtitles as WebVTT.
   Both Cast modes speak CastV2 (TLS and protobuf with JSON payloads) and discover devices as `_googlecast._tcp`

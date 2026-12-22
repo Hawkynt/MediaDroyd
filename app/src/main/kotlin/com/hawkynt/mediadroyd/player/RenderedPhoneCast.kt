@@ -7,6 +7,7 @@ import android.view.Display
 import androidx.media3.common.Player
 import com.hawkynt.mediadroyd.cast.CastCatchUp
 import com.hawkynt.mediadroyd.cast.CastLink
+import com.hawkynt.mediadroyd.cast.CastLipSync
 import com.hawkynt.mediadroyd.cast.CastLivePosition
 import com.hawkynt.mediadroyd.cast.CastLiveStream
 import com.hawkynt.mediadroyd.cast.CastMedia
@@ -53,7 +54,10 @@ internal class RenderedPhoneCast(
     @Volatile private var name = player.openedPath?.let(title)
     private var opened = player.openedPath
 
-    private val encoder = CastPictureEncoder.create(context, target, ::segment) { problem ->
+    /** Matches each picture to its own sound (CastLipSync); the household's sound delay still holds. */
+    val lipSync = CastLipSync(soundDelayUs = { player.tuning.audioDelayMs * 1000L })
+
+    private val encoder = CastPictureEncoder.create(context, target, lipSync, ::segment) { problem ->
         android.util.Log.w("MediaDroydCast", "Could not encode the cast", problem)
         fail("cast:encode")
     }
@@ -96,6 +100,8 @@ internal class RenderedPhoneCast(
         if (!playing) pauses.pause(System.nanoTime() / 1000L)
         player.castMuted = true
         player.castAudio = encoder::audio
+        player.onFrameMoment = { ptsUs, releaseNs -> lipSync.released(releaseNs, ptsUs) }
+        player.onSoundHeard = lipSync::heard
         player.exo.addListener(controls)
         player.addListener(listener)
         worker.execute {
@@ -230,6 +236,8 @@ internal class RenderedPhoneCast(
         player.exo.removeListener(controls)
         player.removeListener(listener)
         player.castAudio = null
+        player.onFrameMoment = null
+        player.onSoundHeard = null
         encoder.close()
         worker.execute {
             try {
