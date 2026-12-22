@@ -52,6 +52,21 @@ class LiveLogosTest {
         logos.scouted(from, List(30) { scene(it, from + it * 2_000_000L, logo) }, w, h)
 
     @Test
+    fun `a part's frames are spread over it, the last part's only up to the film's end`() {
+        val logos = LiveLogos(part)
+        val whole = logos.sampleTimes(part, durationUs = 0)
+        assertEquals(LogoFinder.WINDOW, whole.size)
+        assertTrue(whole.all { it in part until 2 * part })
+        val last = logos.sampleTimes(part, durationUs = part + 20_000_000)
+        assertEquals(LogoFinder.WINDOW, last.size)
+        assertTrue("$last", last.all { it in part until part + 20_000_000 })
+        assertEquals(LogoFinder.WINDOW, last.distinct().size)
+        val teaching = logos.sampleTimes(part, durationUs = 0, count = LiveLogos.CORNERS)
+        assertEquals(LiveLogos.CORNERS, teaching.distinct().size)
+        assertTrue(teaching.all { it in part until 2 * part })
+    }
+
+    @Test
     fun `before its part is looked at a frame passes as it is`() {
         val logos = LiveLogos(part)
         val frame = scene(1, 1_000_000)
@@ -89,6 +104,28 @@ class LiveLogosTest {
         val out = logos.process(scene(500, 3_000_000))
         val worst = worstAtLogo(out, scene(500, 3_000_000, logo = false))
         assertTrue("worst $worst", worst < 90)
+    }
+
+    @Test
+    fun `taught the logo's corner of the frames looked at, it is taken out at once`() {
+        val logos = LiveLogos(part)
+        scouted(logos)
+        val r = logos.regionAt(0, w, h)!!
+        logos.taught(0L, List(30) { crop(scene(it, it * 2_000_000L), r) })
+        assertEquals(30, logos.learned(0L))
+        val out = logos.process(scene(500, 3_000_000))
+        val worst = worstAtLogo(out, scene(500, 3_000_000, logo = false))
+        assertTrue("worst $worst", worst < 90)
+    }
+
+    @Test
+    fun `the same logo in the next part goes on from what the one before learned`() {
+        val logos = LiveLogos(part)
+        scouted(logos)
+        logos.taught(0L, List(30) { crop(scene(it, it * 2_000_000L), logos.regionAt(0, w, h)!!) })
+        scouted(logos, part)
+        assertEquals(logos.regionAt(0, w, h), logos.regionAt(part, w, h))
+        assertEquals(30, logos.learned(part))
     }
 
     @Test

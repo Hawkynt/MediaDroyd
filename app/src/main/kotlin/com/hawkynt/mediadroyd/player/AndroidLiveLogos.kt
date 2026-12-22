@@ -52,9 +52,16 @@ class AndroidLiveLogos(context: Context, private val videoPath: String) : AutoCl
                     Thread.sleep(IDLE_MS)
                     continue
                 }
-                val samples = samples(from, from + LiveLogos.PART_US, now)
+                val times = logos.sampleTimes(from, durationUs())
+                val samples = samples(times, now)
                 // A crop decided meanwhile makes them another picture's: looked at again.
-                if (shape == now) logos.scouted(from, samples, now.width, now.height)
+                if (shape != now) continue
+                logos.scouted(from, samples, now.width, now.height)
+                // Found: the same frames' logo corner, at the stage's size, to learn it from.
+                logos.regionAt(from, now.width, now.height)?.let { region ->
+                    val corners = corners(logos.sampleTimes(from, durationUs(), LiveLogos.CORNERS), now, region)
+                    if (shape == now) logos.taught(from, corners)
+                }
             }
         } catch (_: InterruptedException) {
         } finally {
@@ -95,13 +102,22 @@ class AndroidLiveLogos(context: Context, private val videoPath: String) : AutoCl
     private var local: RandomAccessFile? = null
     private var ffmpeg = false
 
-    /** LogoFinder's frames for the part [fromUs] to [toUs], made as the stage's are ([shape]): the keyframe nearest each. */
-    private fun samples(fromUs: Long, toUs: Long, shape: Shape): List<PrepareFrame> {
+    /** The video's length as the reader has it, 0 where it does not. */
+    private fun durationUs(): Long {
+        if (!ffmpeg) {
+            val ms = runCatching {
+                opened().extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            }.getOrNull()
+            if (ms != null) return ms * 1000
+        }
+        return demuxer?.durationUs()?.takeIf { it > 0 } ?: 0L
+    }
+
+    /** LogoFinder's frames at [times], made as the stage's are ([shape]): the keyframe nearest each. */
+    private fun samples(times: List<Long>, shape: Shape): List<PrepareFrame> {
         val frames = ArrayList<PrepareFrame>()
-        val count = LogoFinder.WINDOW
-        for (i in 0 until count) {
+        for (at in times) {
             if (!open) break
-            val at = fromUs + (toUs - fromUs) * (2 * i + 1) / (2 * count)
             val picture = runCatching { frameAt(at, shape.wholeWidth) }.getOrNull() ?: continue
             val made = runCatching { made(picture, shape) }.getOrNull() ?: continue
             val by = (shape.width + LiveLogos.FIND_WIDTH - 1) / LiveLogos.FIND_WIDTH
@@ -112,6 +128,29 @@ class AndroidLiveLogos(context: Context, private val videoPath: String) : AutoCl
             small.recycle()
         }
         return frames
+    }
+
+    /** The [region] of the stage's pictures, made as [shape] says, at each of [times]. */
+    private fun corners(times: List<Long>, shape: Shape, region: PictureCrop): List<PrepareFrame> {
+        val out = ArrayList<PrepareFrame>()
+        for (at in times) {
+            if (!open) break
+            val picture = runCatching { frameAt(at, shape.wholeWidth) }.getOrNull() ?: continue
+            val made = runCatching { made(picture, shape) }.getOrNull() ?: continue
+            val corner = runCatching {
+                Bitmap.createBitmap(made, region.left, region.top, region.width, region.height)
+            }.getOrNull()
+            if (corner == null) {
+                made.recycle()
+                continue
+            }
+            val rgba = ByteBuffer.allocate(region.width * region.height * 4)
+            corner.copyPixelsToBuffer(rgba)
+            if (corner !== made) corner.recycle()
+            made.recycle()
+            out += PrepareFrame(at, region.width, region.height, rgba.array())
+        }
+        return out
     }
 
     /** [picture] (let go of) brought to the decoded size, cut to the crop and brought to the stage's size. */

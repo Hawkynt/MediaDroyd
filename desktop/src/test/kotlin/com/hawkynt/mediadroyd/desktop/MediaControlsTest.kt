@@ -43,6 +43,27 @@ class MediaControlsTest {
     }
 
     @Test
+    fun `given the app is closing, a player let go after the keys tells them in vain and nothing fails`() {
+        val shown = LinkedBlockingQueue<Any>()
+        val keys = MediaKeys {
+            object : MediaControls {
+                override fun show(now: NowPlaying?) {
+                    shown += now ?: "nothing"
+                }
+
+                override fun close() {
+                    shown += "closed"
+                }
+            }
+        }
+        keys.close()
+        keys.show(null)
+        keys.close()
+        assertEquals("closed", shown.poll(2, TimeUnit.SECONDS))
+        assertNull(shown.poll(200, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
     fun `MPRIS's methods are the player's commands`() {
         assertEquals(MediaCommand.PLAY, Mpris.command("Play"))
         assertEquals(MediaCommand.PAUSE, Mpris.command("Pause"))

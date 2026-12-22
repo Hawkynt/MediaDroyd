@@ -78,14 +78,20 @@ class MediaKeys(
         make { command -> EventQueue.invokeLater { onCommand(command) } }
     }
 
-    /** Shows [now] in the system's panel; null: nothing plays. */
+    /** Shows [now] in the system's panel; null: nothing plays. Once closed, nothing more is shown. */
+    @Synchronized
     fun show(now: NowPlaying?) {
+        if (worker.isShutdown) return
         worker.execute { runCatching { controls.get().show(now) } }
     }
 
+    /** Lets the system's controls go; a second close, or a player let go afterwards, finds them gone and is fine. */
     override fun close() {
-        worker.execute { runCatching { controls.get().close() } }
-        worker.shutdown()
+        synchronized(this) {
+            if (worker.isShutdown) return
+            worker.execute { runCatching { controls.get().close() } }
+            worker.shutdown()
+        }
         worker.awaitTermination(2, TimeUnit.SECONDS)
     }
 }
